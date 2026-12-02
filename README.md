@@ -36,6 +36,8 @@ In [Livermore](https://khybolt.github.io/doppler/#livermore), the tool searched 
 <details>
 <summary>Developer references</summary>
 
+Run the bundled example with `python demo_replay.py --output runs/demo` (choose an empty directory). Run the offline test suite with `python -m unittest discover -s tests`; set `LIVERMORE_AUDIO_DIR` to the two original WAVs to include the study-audio check.
+
 [Bundled test replay](demo_replay.py) · [Generated inputs](example/) · [Saved result](evidence/summary.json) · [Control scorecard](evidence/scorecard.csv)
 
 [Eclipse Soundscapes field protocol](benchmarks/eclipse-505-protocol.md) · [Archived Livermore input receipts](benchmarks/livermore-inputs.md)

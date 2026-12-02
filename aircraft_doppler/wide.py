@@ -3,10 +3,10 @@ from dataclasses import asdict, replace
 from itertools import product
 from pathlib import Path
 from time import perf_counter
-import hashlib
 import json
 import numpy as np
 import pandas as pd
+from .artifacts import file_sha256 as _sha256
 from .audio import make_spectrogram, read_audio
 from .benchmark import STFT_SETTINGS, XYZ, _write_json
 from .detection import FIELD_BANDS_HZ, InsufficientEvidence, detect_field_events, detect_two_events_among_distractors
@@ -55,14 +55,6 @@ def _deadline_check(deadline):
 
 def _points(rows):
     return [tuple(int(v) for v in row) for row in rows]
-
-
-def _sha256(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as f:
-        for block in iter(lambda: f.read(1024*1024),b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def _trace_loss(curve, obs, band, offsets, coverage=None):

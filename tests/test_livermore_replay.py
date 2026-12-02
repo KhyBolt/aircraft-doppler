@@ -1,18 +1,32 @@
+import io
+import json
 import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from scipy.io.wavfile import write
 
 from aircraft_doppler.corroboration import split_trace
 from aircraft_doppler.measurement import ideal_received_frequency
+from benchmarks import livermore_archive as archive
 from benchmarks.livermore_inputs import CLIPS, verify
 from benchmarks.livermore_replay import harmonic_ridge, profile, score_shard
 
 
 class LivermoreReplayTests(unittest.TestCase):
+    def test_query_rejects_oversize_and_row_limited_shards(self):
+        for payload, limit, message in [
+            (b"abcd", 3, "byte limit"),
+            (json.dumps({"data": [None] * 100000}).encode(), 1000000, "row limit"),
+        ]:
+            with self.subTest(message=message), patch.object(archive, "read_limit", limit), \
+                    patch.object(archive, "urlopen", side_effect=lambda *a, **kw: io.BytesIO(payload)):
+                with self.assertRaisesRegex(ValueError, message):
+                    archive.fetch((0, 0))
+
     def test_harmonic_consensus_tracks_synthetic_flyover(self):
         rate = 2000
         times = np.arange(120 * rate) / rate

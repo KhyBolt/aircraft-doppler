@@ -7,6 +7,7 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - RIGHTS.md
 - aircraft_doppler/__init__.py
 - aircraft_doppler/__main__.py
+- aircraft_doppler/artifacts.py
 - aircraft_doppler/audio.py
 - aircraft_doppler/benchmark.py
 - aircraft_doppler/cli.py
@@ -21,6 +22,7 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - aircraft_doppler/physics.py
 - aircraft_doppler/result_map.html
 - aircraft_doppler/result_map.py
+- aircraft_doppler/scenes.py
 - aircraft_doppler/search.py
 - aircraft_doppler/wide.py
 - aircraft_doppler/wide_fixture.py

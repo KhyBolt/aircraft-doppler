@@ -6,7 +6,7 @@ import argparse
 import csv
 import datetime as dt
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import replace
 import hashlib
 import io
 import json
@@ -16,7 +16,13 @@ from urllib.request import urlopen
 
 import numpy as np
 import pandas as pd
-from scipy.interpolate import CubicSpline
+# Also support running this source file directly from an uninstalled checkout.
+if __name__ == "__main__" and not __package__:
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from aircraft_doppler.physics import Track, geodetic_to_ecef
 
 XYZ = ["x_m", "y_m", "z_m"]
 TRACK_GAP_S = 15
@@ -27,58 +33,6 @@ base_endpoint = "https://kvzqttvc2n.eu-west-1.aws.clickhouse-staging.com/?"
 read_limit = 8 * 1024**2
 digest = lambda b: hashlib.sha256(b).hexdigest()
 
-
-
-def geodetic_to_ecef(lat, lon, ellipsoid_height_m):
-    lat, lon, h = np.broadcast_arrays(np.deg2rad(lat), np.deg2rad(lon), ellipsoid_height_m)
-    if np.any(~np.isfinite(lat)) or np.any(abs(lat) > np.pi / 2) or np.any(~np.isfinite(lon)) or np.any(abs(lon) > np.pi) or np.any(~np.isfinite(h)):
-        raise ValueError("Invalid geodetic coordinate")
-    a, e2 = 6378137.0, 6.6943799901413165e-3
-    n = a / np.sqrt(1 - e2 * np.sin(lat)**2)
-    return np.stack(((n+h)*np.cos(lat)*np.cos(lon),
-                     (n+h)*np.cos(lat)*np.sin(lon),
-                     (n*(1-e2)+h)*np.sin(lat)), axis=-1)
-
-
-@dataclass
-class Track:
-    flight_id: str
-    t: np.ndarray
-    xyz: np.ndarray
-    engine: str = "unknown"
-    max_gap_s: float = 15.0
-    aircraft_id: str | None = None
-
-    def __post_init__(self):
-        self.t = np.asarray(self.t, dtype=float)
-        self.xyz = np.asarray(self.xyz, dtype=float)
-        if self.t.ndim != 1 or len(self.t) < 4 or self.xyz.shape != (len(self.t), 3):
-            raise ValueError("Track needs >=4 observations and an N x 3 position matrix")
-        if not np.all(np.isfinite(self.t)) or not np.all(np.isfinite(self.xyz)):
-            raise ValueError("Nonfinite flight data")
-        if not str(self.flight_id).strip() or "|" in self.flight_id:
-            raise ValueError("Track ID is empty or contains reserved separator |")
-        if not np.isfinite(self.max_gap_s) or self.max_gap_s <= 0:
-            raise ValueError("Maximum track gap must be positive and finite")
-        if np.any(np.diff(self.t) <= 0) or np.any(np.diff(self.t) > self.max_gap_s):
-            raise ValueError("Track timestamps must increase, with no excessive data gaps; split gaps first")
-        self.epoch = float(self.t[0])
-        local_t = self.t-self.epoch
-        self.spline = CubicSpline(local_t, self.xyz, axis=0, bc_type="natural", extrapolate=False)
-        delta = np.diff(local_t)[:, None]
-        slopes = self.spline(local_t, 1)
-        # Cubic Bézier control hull encloses each spline segment. Its AABB
-        # gives a lower bound for the interval minimum without solving roots.
-        controls = np.stack((self.xyz[:-1], self.xyz[:-1]+slopes[:-1]*delta/3,
-                             self.xyz[1:]-slopes[1:]*delta/3, self.xyz[1:]))
-        self.interval_lo = controls.min(axis=0)
-        self.interval_hi = controls.max(axis=0)
-
-    def position(self, t):
-        return self.spline(np.asarray(t)-self.epoch)
-
-    def velocity(self, t):
-        return self.spline(np.asarray(t)-self.epoch, 1)
 
 
 def airport_frame(origin):
@@ -188,9 +142,11 @@ def fetch(date_hour):
         try:
             with urlopen(url,timeout=24) as f:
                 blob=f.read(read_limit+1)
-            assert len(blob)<=read_limit
+            if len(blob) > read_limit:
+                raise ValueError("Archive response exceeds byte limit; refusing a partial shard")
             rows=json.loads(blob)['data']
-            assert len(rows)<100000
+            if len(rows) >= 100000:
+                raise ValueError("Archive response reached the SQL row limit; refusing a possibly truncated shard")
             if any(len(row)!=13 or row[-1]!='adsb.lol' for row in rows):
                 raise ValueError("The archive returned a row outside the adsb.lol-only contract")
             rows=[row[:-1] for row in rows]

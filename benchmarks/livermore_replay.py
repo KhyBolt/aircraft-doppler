@@ -6,12 +6,14 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import perf_counter
 
 import numpy as np
 from scipy.ndimage import maximum_filter1d, percentile_filter
 from scipy.optimize import least_squares, minimize_scalar
 
+from aircraft_doppler.artifacts import write_json
 from aircraft_doppler.audio import make_spectrogram, read_audio
 from aircraft_doppler.corroboration import SETTINGS, local_jitter_hz, split_trace
 from aircraft_doppler.detection import _ridge
@@ -32,10 +34,6 @@ MANIFESTS = {
     "2026-05-17": "d29fb193d0ae54f4f74da4c8186bb11e861d32e4d62332b9abc20a7495d0af47",
     "2026-05-18": "bbdc5046a0456e62f95c3f1bbd3bff52ab31651d7f08ca4facc4050f660c1c5e",
 }
-
-
-def write_json(path, value):
-    path.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
 def harmonic_ridge(path):
@@ -101,7 +99,11 @@ def load_shards(directory, day=DAY):
         path = directory / f"{hour:02}.json"
         if not path.is_file():
             rows, _, _ = fetch((day, hour))
-            path.write_text(json.dumps(rows, separators=(",", ":")), encoding="utf-8")
+            # A failed or interrupted write must not become a "cached" shard.
+            with TemporaryDirectory(dir=directory) as temporary:
+                staged = Path(temporary) / path.name
+                staged.write_text(json.dumps(rows, separators=(",", ":")), encoding="utf-8")
+                staged.replace(path)
         content = path.read_bytes()
         rows = json.loads(content)
         return rows, (hour, len(rows), sha256(content).hexdigest())

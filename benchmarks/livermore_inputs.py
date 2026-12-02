@@ -11,6 +11,7 @@ import tempfile
 import wave
 from zipfile import ZipFile
 
+from aircraft_doppler.artifacts import file_sha256
 from benchmarks.range_wav import RangeFile
 
 
@@ -44,8 +45,7 @@ CATALOGUES = (
 
 
 def verify(path, expected_sha256, expected_frames):
-    with path.open("rb") as source:
-        actual_sha256 = hashlib.file_digest(source, "sha256").hexdigest()
+    actual_sha256 = file_sha256(path)
     if actual_sha256 != expected_sha256:
         raise ValueError(f"{path.name}: unexpected WAV SHA-256 {actual_sha256}")
     with wave.open(str(path), "rb") as source:

@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +20,14 @@ FIXTURE = Path(__file__).resolve().parents[1]/"fixtures"
 
 
 class ReviewTests(unittest.TestCase):
+    def test_cli_help_does_not_require_scientific_dependencies(self):
+        # -S deliberately omits site-packages: parsing help must not import the solver.
+        for command, expected in [([], "locate"), (["benchmark-wide"], "holdout-nw")]:
+            with self.subTest(command=command):
+                result = subprocess.run([sys.executable, "-S", "-m", "aircraft_doppler", *command, "--help"],
+                                        cwd=FIXTURE.parent, check=True, capture_output=True, text=True)
+                self.assertIn(expected, result.stdout)
+
     def test_cached_stft_rejects_inverted_axes_bad_power_and_missing_entries(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)/"spec.npz"

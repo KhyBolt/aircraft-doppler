@@ -5,11 +5,11 @@ Synthetic truth is read by the evaluation step after inference is finalized.
 """
 from dataclasses import asdict, replace
 from pathlib import Path
-import hashlib
 import json
 import numpy as np
 import pandas as pd
 from scipy.io import wavfile
+from .artifacts import file_sha256, write_json as _write_json
 from .audio import make_spectrogram, read_audio
 from .detection import InsufficientEvidence, detect_two_events
 from .demo import analytic_flight, render
@@ -26,10 +26,6 @@ MAX_SUPPORT_SPAN_M = 300.0
 XYZ = ["x_m", "y_m", "z_m"]
 STFT_SETTINGS = {"window_s": 2.0, "hop_s": 0.25, "fmin": 40, "fmax": 450}
 COARSE_SETTINGS = SearchSettings(offset_tolerance_s=7, start_sweep_s=5, start_step_s=0.5)
-
-
-def _write_json(path, obj):
-    path.write_text(json.dumps(obj, indent=2, allow_nan=False)+"\n", encoding="utf-8")
 
 
 def make_fixture(path, *, seed=73, observer=(117., -183., 0.), noise=0.092, render_c=343.):
@@ -107,7 +103,7 @@ def infer(audio_path, tracks_path, candidates_path, output):
     paths = {"audio": Path(audio_path), "tracks": Path(tracks_path), "candidates": Path(candidates_path)}
     report = {"benchmark_profile": PROFILE_VERSION, "status": "abstained", "scope": "synthetic benchmark only",
               "caution": "Model fit and grid support are not probabilities or calibrated location uncertainty.",
-              "inputs_sha256": {name: hashlib.sha256(p.read_bytes()).hexdigest() for name, p in paths.items()},
+              "inputs_sha256": {name: file_sha256(p) for name, p in paths.items()},
               "stft": STFT_SETTINGS, "coarse_search": asdict(COARSE_SETTINGS),
               "decision_thresholds": {"fit_rmse_limit_hz": FIT_RMSE_LIMIT_HZ, "pair_score_margin": PAIR_SCORE_MARGIN,
                                       "support_score_loss": SUPPORT_LOSS, "max_support_span_m": MAX_SUPPORT_SPAN_M}}

@@ -1,22 +1,11 @@
 import argparse
 from dataclasses import asdict
 from pathlib import Path
-import hashlib
 import json
 import sys
-import numpy as np
 from . import __version__
-from .audio import read_audio, make_spectrogram, save_spectrogram, load_spectrogram
-from .io import load_inputs, load_config, write_geographic_grid
-from .search import search, best_per_pair
-
-
-def sha256(path):
-    h = hashlib.sha256()
-    with open(path,"rb") as f:
-        for block in iter(lambda:f.read(1024*1024),b""):
-            h.update(block)
-    return h.hexdigest()
+from .artifacts import file_sha256 as sha256
+from .scenes import SCENES
 
 
 def main():
@@ -31,7 +20,6 @@ def main():
     wide.add_argument("--output", required=True)
     wide.add_argument("--profile", choices=("guarded","baseline"), default="guarded",
                       help="Use v0.4 guarded mode (default) or replay the v0.3 search gates.")
-    from .wide_fixture import SCENES
     wide.add_argument("--case", action="append", choices=[scene.slug for scene in SCENES],
                       help="Only run the selected synthetic case; repeat to select more than one.")
     wide.add_argument("--max-seconds", type=int, default=540, choices=range(1,541), metavar="1..540",
@@ -122,6 +110,7 @@ def main():
         Path(args.output).write_text(json.dumps(result,indent=2))
         print(json.dumps(result,indent=2))
     elif args.command == "spectrogram":
+        from .audio import make_spectrogram, read_audio, save_spectrogram
         try:
             sr, x = read_audio(args.audio, args.rate, args.channel)
             spec = make_spectrogram(x, sr, args.window, args.hop, args.fmin, args.fmax)
@@ -130,6 +119,7 @@ def main():
         save_spectrogram(spec,args.output)
         print(f"Saved {len(spec.t)} time frames and {len(spec.f)} frequency bins")
     elif args.command == "terrain-grid":
+        from .io import write_geographic_grid
         print(write_geographic_grid(args.bounds,args.spacing,args.dem,args.geoid,args.output,args.mic_height))
     elif args.command == "locate":
         from .intake import locate_recording
@@ -144,6 +134,10 @@ def main():
         print(json.dumps(result, indent=2, allow_nan=False))
         return 0 if result["status"] == "supported_under_model" else 2
     elif args.command == "search":
+        import numpy as np
+        from .audio import load_spectrogram, make_spectrogram, read_audio
+        from .io import load_config, load_inputs
+        from .search import best_per_pair, search
         out = Path(args.output)
         out.mkdir(parents=True,exist_ok=True)
         events,settings,stft_settings = load_config(args.config)
