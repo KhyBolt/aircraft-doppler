@@ -166,6 +166,9 @@ const km = value => (value / 1000).toLocaleString(undefined, {maximumFractionDig
 function populate() {
   setText("assessment", data.accepted ? "Estimate supported" :
     data.status === "timed_out" ? "Time budget reached" :
+    data.status === "archive_timeout" ? "Flight archive timed out" :
+    data.status === "archive_unavailable" ? "Flight archive unavailable" :
+    data.status === "archive_no_tracks" ? "No usable archived flight tracks" :
     data.diagnostic_candidate ? "Best-fit candidate found" :
     data.audio_ridges === 0 ? "No supported flyover ridge" : "No location candidate");
   byId("assessment").classList.toggle("supported", data.accepted);
@@ -253,7 +256,23 @@ function populate() {
   const provenance = byId("provenance");
   addDetail(provenance, "Supplied recording start", data.clock_anchor + " · ±" + data.clock_half_width_s + " s");
   addDetail(provenance, "Detected ridges", data.audio_ridges === null ? "Unavailable" : data.audio_ridges);
-  addDetail(provenance, "Track source", "Supplied catalogue · " + data.catalogue_segments + " segments");
+  if (data.archived_tracks) {
+    const label = document.createElement("dt");
+    label.textContent = "Track source";
+    const details = document.createElement("dd");
+    const source = document.createElement("a");
+    source.href = "https://www.adsb.lol/docs/open-data/historical";
+    source.textContent = "adsb.lol contributors";
+    const license = document.createElement("a");
+    license.href = "https://opendatacommons.org/licenses/odbl/1-0/";
+    license.textContent = "ODbL 1.0";
+    details.append(source, " · ", license, " · " + data.catalogue_segments + " segments");
+    provenance.append(label, details);
+  } else {
+    addDetail(provenance, "Track source", data.catalogue_segments
+      ? "Supplied catalogue · " + data.catalogue_segments + " segments"
+      : "No catalogue loaded");
+  }
   for (const [source, hash] of Object.entries(data.fingerprints)) {
     addDetail(provenance, source === "audio" ? "Audio SHA-256" : "Track catalogue SHA-256", hash);
   }

@@ -41,14 +41,14 @@ def main():
     sp.add_argument("--fmin",type=float,default=40)
     sp.add_argument("--fmax",type=float,default=700)
     locate = sub.add_parser(
-        "locate", help="Find flyover ridges and rank location candidates using a supplied track catalogue")
+        "locate", help="Find flyovers and rank locations with archived or local flight tracks")
     locate.add_argument("--audio", required=True, type=Path,
                         help="One local audio/video recording with two or more flyovers (PCM WAV or FFmpeg-readable)")
     locate.add_argument("--second-audio", type=Path, help="Optional later clip from the same stationary recorder if the flyovers are in separate files")
     locate.add_argument("--clip-gap-s", type=float,
                         help="Seconds from the first clip's start to the second clip's start")
-    locate.add_argument("--tracks", required=True, type=Path,
-                        help="Normalized civilian track CSV (flight_id, time_s Unix UTC, latitude, longitude, altitude_ellipsoid_m)")
+    locate.add_argument("--tracks", type=Path,
+                        help="Use this normalized civilian track CSV instead of fetching adsb.lol history")
     locate.add_argument("--start-utc", required=True,
                         help="Approximate UTC of the first decoded audio sample, with timezone")
     locate.add_argument("--time-radius-s", type=int, default=80, metavar="1..3600",

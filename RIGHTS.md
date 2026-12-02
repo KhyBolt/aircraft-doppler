@@ -26,7 +26,12 @@ the exact regional flight cut from the public release. The field figure uses
 the public-domain [USGS The National Map topo service](https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer)
 and depicts derived spectral intensity and sampled fit residuals.
 
-The standalone result map uses caller-supplied geometry and derived solver scores.
+The standalone result map uses local or archived flight geometry and derived
+solver scores. Automatic history queries go to the
+[adsb.exposed public index](https://github.com/ClickHouse/adsb.exposed#data-source)
+and use [adsb.lol contributors’ data](https://www.adsb.lol/docs/open-data/historical)
+under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). The exported
+map credits this source when archived tracks were loaded.
 Its optional browser basemap comes from the same USGS topographic tile service.
 No basemap tiles are bundled or fetched by the CLI.
 

@@ -12,10 +12,12 @@ from unittest.mock import patch
 import numpy as np
 from scipy.io import wavfile
 
+from aircraft_doppler.archive import ArchiveError, ArchiveTimeout
 from aircraft_doppler.audio import read_audio
 from aircraft_doppler.benchmark import _write_json
 from aircraft_doppler.cli import main
 from aircraft_doppler.intake import _lat_lon, _local_frame, _utc
+from aircraft_doppler.io import load_tracks
 from aircraft_doppler.physics import Track, forward_curve, geodetic_to_ecef
 from aircraft_doppler.search import Event
 from aircraft_doppler.wide import BudgetExceeded
@@ -278,6 +280,7 @@ class ContinuousRecordingTests(unittest.TestCase):
                 ("two", 2, two_passes, rows[:-63]),
                 ("unmatched-third", 3, audio, rows[:-63]),
                 ("all-matched", 3, audio, rows),
+                ("archive", 3, audio, rows[:-63]),
             ):
                 with self.subTest(case=case):
                     tracks = path / f"tracks-{case}.csv"
@@ -288,16 +291,27 @@ class ContinuousRecordingTests(unittest.TestCase):
                     recording = path / f"recording-{case}.wav"
                     wavfile.write(recording, rate, np.rint(samples * 32767).astype(np.int16))
                     out = path / f"result-{case}"
-                    code, stdout, stderr = invoke(
-                        "locate", "--audio", recording, "--tracks", tracks,
-                        "--start-utc", "2024-04-07T16:34:18Z", "--time-radius-s", 6,
-                        "--area-center", 0, 0, 0, "--area-width-km", 1, "--output", out)
+                    track_option = () if case == "archive" else ("--tracks", tracks)
+                    retained_tracks = load_tracks(tracks)
+                    with patch("aircraft_doppler.intake.fetch_regional_tracks",
+                               return_value=(retained_tracks, {"provider": "adsb.lol"})) as fetch:
+                        code, stdout, stderr = invoke(
+                            "locate", "--audio", recording, *track_option,
+                            "--start-utc", "2024-04-07T16:34:18Z", "--time-radius-s", 6,
+                            "--area-center", 0, 0, 0, "--area-width-km", 1, "--output", out)
                     self.assertEqual(stderr, "")
                     report = json.loads(stdout)
                     self.assertEqual(code, 0, report["abstention_reasons"])
                     self.assertEqual(report["ridges_detected"], count)
                     if case != "all-matched":
                         self.assertEqual(report["estimated_pair"], ["pass-0", "pass-1"])
+                    if case == "archive":
+                        fetch.assert_called_once()
+                        self.assertEqual(fetch.call_args.args, ((0., 0., 0.), 1, epoch - 186, epoch + 581))
+                        self.assertEqual(report["flight_data"]["status"], "loaded")
+                        self.assertIn("normalized_archive_tracks", report["input_sha256"])
+                    else:
+                        fetch.assert_not_called()
                     self.assertLess(np.linalg.norm(np.array(report["estimated_enu_m"]) - truth), 40)
                     self.assertEqual(len(map_data(out / "result-map.html")["tracks"]), 2)
                     if count == 3:
@@ -307,6 +321,60 @@ class ContinuousRecordingTests(unittest.TestCase):
                         if case == "unmatched-third":
                             self.assertEqual(selected, [0, 1])
                             self.assertGreater(audit["selected"][2]["audio_quality"], audit["selected"][0]["audio_quality"])
+
+
+class ArchiveIntakeTests(unittest.TestCase):
+    def test_lookup_skipped_without_an_audio_ridge(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            recording = path / "silence.wav"
+            wavfile.write(recording, 2000, np.zeros(16000, dtype=np.int16))
+            out = path / "out"
+            with patch("aircraft_doppler.intake.fetch_regional_tracks") as fetch:
+                code, stdout, stderr = invoke(
+                    "locate", "--audio", recording, "--start-utc", "2024-04-07T16:34:18Z",
+                    "--area-center", 0, 0, 0, "--output", out)
+            fetch.assert_not_called()
+            self.assertEqual((code, stderr), (2, ""))
+            report = json.loads(stdout)
+            self.assertEqual(report["flight_data"]["status"], "not_requested")
+            self.assertEqual(report["outcome"], "no_supported_ridge")
+
+    def test_missing_or_unavailable_archive_is_not_a_failed_audio_detection(self):
+        epoch = 1712507658
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            first, later = path / "first.wav", path / "later.wav"
+            wavfile.write(first, 8000, np.tile(tone(120), 22))
+            wavfile.write(later, 8000, np.tile(tone(120), 23))
+            times = np.arange(2, 63, .5)
+            event = Event((2., 62.5), 32., (115, 125, .2),
+                          trace_points=np.column_stack((times, 130 - .6 * times)).tolist())
+            proposal = {"center_audio_s": 32.}
+            detected = ([event], {"selected": [proposal], "supported_proposals": [proposal], "rejected": []})
+            for message, failure in (
+                ("archive_unavailable", ArchiveError("Historical source unavailable")),
+                ("archive_timeout", ArchiveTimeout("Historical source timed out")),
+                ("archive_no_tracks", None),
+            ):
+                with self.subTest(message=message), \
+                        patch("aircraft_doppler.wide.detect_field_events", return_value=detected), \
+                        patch("aircraft_doppler.intake.fetch_regional_tracks", side_effect=failure,
+                              return_value=([], {"provider": "adsb.lol"})) as fetch:
+                    out = path / message
+                    code, stdout, stderr = invoke(
+                        "locate", "--audio", first, "--second-audio", later, "--clip-gap-s", 90.5,
+                        "--start-utc", "2024-04-07T16:34:18Z", "--time-radius-s", 7,
+                        "--area-center", 0, 0, 0, "--area-width-km", 1, "--output", out)
+                    self.assertEqual((code, stderr), (2, ""))
+                    report = json.loads(stdout)
+                    # The requested window covers the second clip after the gap.
+                    self.assertEqual(fetch.call_args.args, ((0., 0., 0.), 1, epoch - 187, epoch + 181.5))
+                    self.assertEqual(report["ridges_detected"], 2)
+                    self.assertEqual(report["outcome"], message)
+                    self.assertEqual(report["flight_data"]["status"], message)
+                    self.assertIsNone(report["diagnostic_candidate"])
+                    self.assertIsNone(map_data(out / "result-map.html")["receiver"])
 
 
 class TwoClipIntakeTests(unittest.TestCase):

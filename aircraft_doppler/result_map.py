@@ -194,6 +194,8 @@ def write_result_map(path, result, fit, grids, tracks, to_lat_lon, *, published_
         "clock_half_width_s": result["clock_half_width_s"],
         "audio_ridges": result["ridges_detected"],
         "catalogue_segments": result["track_segments"],
+        "archived_tracks": result.get("flight_data", {}).get("status") == "loaded"
+                           and result.get("flight_data", {}).get("source") == "adsb.lol",
         "fingerprints": result.get("input_sha256", {}),
         "boundary": project(corners * half),
         "area_width_m": result["area_width_m"],

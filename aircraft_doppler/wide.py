@@ -10,7 +10,7 @@ from .artifacts import file_sha256 as _sha256
 from .audio import make_spectrogram, read_audio
 from .benchmark import STFT_SETTINGS, XYZ, _write_json
 from .detection import FIELD_BANDS_HZ, InsufficientEvidence, detect_field_events, detect_two_events_among_distractors
-from .io import load_inputs
+from .io import load_candidates, load_inputs, load_tracks
 from .search import _time_offsets
 
 PROFILE = "synthetic-wide-v2"
@@ -301,14 +301,18 @@ def _clip_event(path, channel, offset_s, deadline):
 
 def infer(audio_path, tracks_path, points_path, output, *, deadline=None, hardened=False, channel=0,
           field_detection=False, second_audio_path=None, clip_gap_s=None, edge_m=EDGE_M,
-          clock_half_s=CLOCK_HALF_S):
+          clock_half_s=CLOCK_HALF_S, tracks_provider=None):
     """Inference receives no scene ID, source frequencies, event picks, or truth."""
     start = perf_counter()
     output = Path(output)
     output.mkdir(parents=True,exist_ok=True)
     if any(output.iterdir()):
         raise ValueError("Choose an empty output directory")
-    paths = {"wav":Path(audio_path), "tracks":Path(tracks_path), "candidates":Path(points_path)}
+    if (tracks_path is None) == (tracks_provider is None):
+        raise ValueError("Supply a local track path or a track provider")
+    paths = {"wav": Path(audio_path), "candidates": Path(points_path)}
+    if tracks_path is not None:
+        paths["tracks"] = Path(tracks_path)
     if second_audio_path is not None:
         paths["second_wav"] = Path(second_audio_path)
     settings = {**PROGRAM_SETTINGS, "bounds_xy_m": [[-edge_m, edge_m], [-edge_m, edge_m]],
@@ -326,7 +330,10 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
         _write_json(output/"inference.json",report)
         return report
 
-    tracks,point_table,frame = load_inputs(paths["tracks"],paths["candidates"])
+    if tracks_provider is None:
+        tracks, point_table, frame = load_inputs(paths["tracks"], paths["candidates"])
+    else:
+        point_table, frame = load_candidates(paths["candidates"], return_frame=True)
     candidates = _points(point_table[XYZ].to_numpy())
     lattice = range(-edge_m, edge_m + 1, SURVEY_M)
     expected = set(product(lattice, lattice, (0,)))
@@ -372,8 +379,6 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
         return finish()
     if len(events) == 2:
         report["audio_event_separation_s"] = round(events[1].cpa_audio_s-events[0].cpa_audio_s,3)
-    identifiers = sorted(t.flight_id for t in tracks)
-    report["input_track_ids"] = identifiers
     _write_json(output/"detected_events.json",[asdict(e) for e in events])
     use_traces = None
     if hardened and len(events) >= 2:
@@ -399,6 +404,19 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
             audio_audit["eligible_ridge_indices"] = eligible
     else:
         eligible = list(range(len(events)))
+    if tracks_provider is not None:
+        # Request tracks only after audio has yielded an eligible search.
+        provided = tracks_provider(report)
+        if provided is None:
+            if report["status"] == "abstained":
+                report.update(status="archive_no_tracks",
+                              abstention_reasons=["The archive returned no usable tracks for this region and time"])
+            return finish()
+        tracks, provided_frame = load_tracks(provided, return_frame=True)
+        if provided_frame != frame:
+            raise ValueError("Track and candidate coordinate frames disagree")
+        report["inputs_sha256"]["tracks"] = _sha256(provided)
+    report["input_track_ids"] = sorted(t.flight_id for t in tracks)
     scorer = Profile(tracks, events, deadline, trace_override=use_traces, clock_half_s=clock_half_s)
     try:
         stage_points = [candidates]

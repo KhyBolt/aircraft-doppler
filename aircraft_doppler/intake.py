@@ -10,10 +10,16 @@ from time import perf_counter
 import numpy as np
 import pandas as pd
 
+from .archive import ArchiveError, ArchiveTimeout, fetch_regional_tracks
 from .io import load_tracks
 from .physics import geodetic_to_ecef
 from .result_map import diagnostic_candidate, read_scored_grids, write_evaluated_grid, write_result_map
 from .wide import BudgetExceeded, CLOCK_HALF_S, EDGE_M, SURVEY_M, XYZ, _sha256, infer
+
+# Include tracks emitted before sound reached the recorder and sample endpoints
+# across UTC boundaries. This is a query margin, not a guaranteed listening radius.
+ARCHIVE_PRE_ROLL_S = 180
+ARCHIVE_POST_ROLL_S = 15
 
 
 def _utc(value):
@@ -55,7 +61,7 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=0
                      published_reference=None, second_audio=None, clip_gap_s=None,
                      area_width_km=2 * EDGE_M // 1000, time_radius_s=CLOCK_HALF_S):
     """Run the guarded profile on one recording or two timed clips."""
-    start = perf_counter()
+    deadline = perf_counter() + max_seconds
     if second_audio is None and clip_gap_s is not None:
         raise ValueError("--clip-gap-s requires --second-audio")
     if second_audio is not None and (clip_gap_s is None or not np.isfinite(clip_gap_s) or clip_gap_s <= 0):
@@ -66,6 +72,7 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=0
         raise ValueError("--time-radius-s must be a whole number from 1 to 3600")
     edge_m = area_width_km * 500
     anchor = _utc(start_utc)
+    area_center = tuple(area_center)
     origin, enu = _local_frame(area_center)
     if published_reference is not None:
         # Validate before running; this point is never used by the solver.
@@ -79,35 +86,71 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=0
     if any(output.iterdir()):
         raise ValueError("Choose a new or empty output directory")
 
-    catalogue, frame = load_tracks(tracks, return_frame=True)
-    if frame != "ecef":
-        raise ValueError("--tracks must supply WGS84 latitude, longitude, and altitude_ellipsoid_m")
-    # Retain every supplied segment and its aircraft identity for association.
-    local_tracks = []
+    catalogue = []
     track_geometry = {}
-    for track in catalogue:
-        points = (track.xyz - origin) @ enu.T
-        track_geometry[track.flight_id] = (points, track.t[0], track.t[-1])
-        table = pd.DataFrame(points, columns=XYZ)
-        table["time_s"] = track.t - anchor.timestamp()
-        table["flight_id"] = track.flight_id
-        table["aircraft_id"] = track.aircraft_id
-        table["engine"] = track.engine
-        local_tracks.append(table)
+    archive_info = {"source": "local_csv" if tracks is not None else "adsb.lol", "status": "not_requested"}
+
+    def prepare_catalogue(track_csv):
+        # Retain each segment and aircraft identity for independent association.
+        local_tracks = []
+        for track in catalogue:
+            points = (track.xyz - origin) @ enu.T
+            track_geometry[track.flight_id] = (points, track.t[0], track.t[-1])
+            table = pd.DataFrame(points, columns=XYZ)
+            table["time_s"] = track.t - anchor.timestamp()
+            table["flight_id"] = track.flight_id
+            table["aircraft_id"] = track.aircraft_id
+            table["engine"] = track.engine
+            local_tracks.append(table)
+        pd.concat(local_tracks).to_csv(track_csv, index=False)
+        return track_csv
 
     with TemporaryDirectory(prefix="aircraft-doppler-") as scratch:
         scratch = Path(scratch)
         track_csv = scratch / "tracks.csv"
         grid_csv = scratch / "candidates.csv"
-        pd.concat(local_tracks).to_csv(track_csv, index=False)
         lattice = range(-edge_m, edge_m + 1, SURVEY_M)
         pd.DataFrame(product(lattice, lattice, (0,)), columns=XYZ).to_csv(grid_csv, index=False)
+        options = {}
+        if tracks is not None:
+            catalogue, frame = load_tracks(tracks, return_frame=True)
+            if frame != "ecef":
+                raise ValueError("--tracks must supply WGS84 latitude, longitude, and altitude_ellipsoid_m")
+            prepare_catalogue(track_csv)
+            archive_info["status"] = "loaded"
+        else:
+            def retrieve(report):
+                nonlocal catalogue
+                duration = report["recording_duration_s"] if second_audio is None else (
+                    clip_gap_s + report["clip_durations_s"][1])
+                requested_start = anchor.timestamp() - time_radius_s - ARCHIVE_PRE_ROLL_S
+                requested_end = anchor.timestamp() + duration + time_radius_s + ARCHIVE_POST_ROLL_S
+                archive_info.update(requested_start_utc=datetime.fromtimestamp(requested_start, timezone.utc).isoformat(),
+                                    requested_end_utc=datetime.fromtimestamp(requested_end, timezone.utc).isoformat())
+                try:
+                    catalogue, audit = fetch_regional_tracks(area_center, area_width_km, requested_start,
+                                                             requested_end, deadline=deadline)
+                except ArchiveError as error:
+                    archive_status = "archive_timeout" if isinstance(error, ArchiveTimeout) else "archive_unavailable"
+                    archive_info["status"] = archive_status
+                    reason = str(error).rstrip(".") + "."
+                    if "--tracks" not in reason:
+                        reason += " Rerun with a local --tracks CSV to work offline."
+                    report.update(status=archive_status, abstention_reasons=[reason])
+                    return None
+                archive_info.update(audit=audit, status="loaded" if catalogue else "archive_no_tracks")
+                if not catalogue:
+                    return None
+                return prepare_catalogue(track_csv)
+
+            options["tracks_provider"] = retrieve
+
         guarded = scratch / "guarded"
         try:
-            fit = infer(audio, track_csv, grid_csv, guarded, hardened=True,
-                        channel=channel, deadline=start + max_seconds, field_detection=True,
+            fit = infer(audio, track_csv if tracks is not None else None, grid_csv, guarded, hardened=True,
+                        channel=channel, deadline=deadline, field_detection=True,
                         second_audio_path=second_audio, clip_gap_s=clip_gap_s,
-                        edge_m=edge_m, clock_half_s=time_radius_s)
+                        edge_m=edge_m, clock_half_s=time_radius_s, **options)
         except BudgetExceeded as error:
             partial = guarded / "inference.json"
             fit = (json.loads(partial.read_text(encoding="utf-8")) if partial.is_file()
@@ -116,7 +159,7 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=0
 
     ridges = fit.get("audio_only_detection", fit.get("audio_audit", {}).get("accepted", []))
     result = {
-        "status": "timed_out" if fit["status"] == "timed_out" else "abstained",
+        "status": fit["status"] if fit["status"].startswith("archive_") or fit["status"] == "timed_out" else "abstained",
         "supplied_start_utc": anchor.isoformat(),
         "clock_half_width_s": time_radius_s,
         "area_center_lat_lon_ellipsoid_m": list(area_center),
@@ -125,10 +168,15 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=0
         "recording_duration_s": fit.get("recording_duration_s"),
         "ridges_detected": None if fit["status"] == "timed_out" and "audio_audit" not in fit else len(ridges),
         "track_segments": len(catalogue),
+        "flight_data": archive_info,
         "abstention_reasons": fit.get("abstention_reasons", []),
     }
     if "inputs_sha256" in fit:
-        result["input_sha256"] = {"audio": fit["inputs_sha256"]["wav"], "tracks": _sha256(Path(tracks))}
+        result["input_sha256"] = {"audio": fit["inputs_sha256"]["wav"]}
+        if tracks is not None:
+            result["input_sha256"]["tracks"] = _sha256(Path(tracks))
+        elif "tracks" in fit["inputs_sha256"]:
+            result["input_sha256"]["normalized_archive_tracks"] = fit["inputs_sha256"]["tracks"]
         if "second_wav" in fit["inputs_sha256"]:
             result["input_sha256"]["second_audio"] = fit["inputs_sha256"]["second_wav"]
     if second_audio is not None:
@@ -147,7 +195,9 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=0
         })
     result["diagnostic_candidate"] = diagnostic_candidate(
         fit.get("best_fit_diagnostic"), to_lat_lon, result["status"])
-    if result["status"] == "timed_out":
+    if result["status"].startswith("archive_"):
+        result["outcome"] = result["status"]
+    elif result["status"] == "timed_out":
         result["outcome"] = "time_budget_reached"
     elif result["status"] == "supported_under_model":
         result["outcome"] = "estimate_supported"

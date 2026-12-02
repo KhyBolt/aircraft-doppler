@@ -7,6 +7,7 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - RIGHTS.md
 - aircraft_doppler/__init__.py
 - aircraft_doppler/__main__.py
+- aircraft_doppler/archive.py
 - aircraft_doppler/artifacts.py
 - aircraft_doppler/audio.py
 - aircraft_doppler/benchmark.py
@@ -59,6 +60,7 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - plot_demo.py
 - pyproject.toml
 - requirements-verified.txt
+- tests/test_archive.py
 - tests/test_corroboration.py
 - tests/test_intake.py
 - tests/test_livermore_replay.py
