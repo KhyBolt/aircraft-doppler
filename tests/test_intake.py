@@ -1,4 +1,5 @@
 import contextlib
+import csv
 import io
 import json
 from pathlib import Path
@@ -14,7 +15,7 @@ from scipy.io import wavfile
 from aircraft_doppler.audio import read_audio
 from aircraft_doppler.benchmark import _write_json
 from aircraft_doppler.cli import main
-from aircraft_doppler.intake import _utc
+from aircraft_doppler.intake import _lat_lon, _local_frame, _utc
 from aircraft_doppler.physics import Track, forward_curve, geodetic_to_ecef
 from aircraft_doppler.search import Event
 from aircraft_doppler.wide import BudgetExceeded
@@ -237,6 +238,75 @@ class RecordingIntakeTests(unittest.TestCase):
             self.assertEqual(report["audio_audit"]["selected"], [proposal])
             self.assertIsNotNone(report["diagnostic_candidate"])
             self.assertFalse(any(key.startswith("estimated_") for key in report))
+
+
+class ContinuousRecordingTests(unittest.TestCase):
+    def test_reconstructs_two_flyovers_and_recovers_when_a_third_lacks_tracks(self):
+        """Render received phase independently; do not inject any ridge or track identities."""
+        rate, epoch = 2000, 1712507658
+        truth = np.array([70., -40., 0.])
+        origin, axes = _local_frame((0., 0., 0.))
+        time = np.arange(560 * rate) / rate
+        audio = np.random.default_rng(45931).normal(0, .026, len(time))
+        rows = []
+        passes = (
+            (56, 117, (103, 0, 0), (0, 205, 750), .082),
+            (171, 112, (0, -116, 0), (150, 0, 830), .079),
+            (286, 126, (0, 117, 0), (-80, 0, 710), .14),
+        )
+        for i, (mid, frequency, velocity, base, amplitude) in enumerate(passes):
+            use = abs(time - mid - 5) < 60
+            arrival = time[use] + 3  # Shared recorder clock offset.
+            emission = arrival - 4
+            for _ in range(8):
+                delta = base + (emission - mid)[:, None] * velocity - truth
+                distance = np.linalg.norm(delta, axis=1)
+                emission -= (emission + distance / 343 - arrival) / (1 + (delta @ velocity) / (distance * 343))
+            envelope = np.exp(-((emission - mid) / 42)**6) * np.minimum(1., 2200 / distance)
+            phase = 2 * np.pi * frequency * emission
+            audio[use] += amplitude * envelope * (np.sin(phase) + .15 * np.sin(2 * phase + .4))
+            if i == 1:
+                two_passes = audio[:225 * rate].copy()
+            times = np.arange(mid - 62, mid + 63, 2)
+            xyz = (base + (times - mid)[:, None] * velocity) @ axes + origin
+            lat, lon = np.asarray(_lat_lon(xyz)).T
+            alt = np.linalg.norm(xyz, axis=1) - 6378137.  # Spherical height approximation for this equatorial fixture.
+            rows.extend(zip([f"pass-{i}"] * len(times), epoch + times, lat, lon, alt))
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            for case, count, samples, catalogue in (
+                ("two", 2, two_passes, rows[:-63]),
+                ("unmatched-third", 3, audio, rows[:-63]),
+                ("all-matched", 3, audio, rows),
+            ):
+                with self.subTest(case=case):
+                    tracks = path / f"tracks-{case}.csv"
+                    with tracks.open("w", newline="") as stream:
+                        writer = csv.writer(stream)
+                        writer.writerow(("flight_id", "time_s", "latitude", "longitude", "altitude_ellipsoid_m"))
+                        writer.writerows(catalogue)
+                    recording = path / f"recording-{case}.wav"
+                    wavfile.write(recording, rate, np.rint(samples * 32767).astype(np.int16))
+                    out = path / f"result-{case}"
+                    code, stdout, stderr = invoke(
+                        "locate", "--audio", recording, "--tracks", tracks,
+                        "--start-utc", "2024-04-07T16:34:18Z", "--time-radius-s", 6,
+                        "--area-center", 0, 0, 0, "--area-width-km", 1, "--output", out)
+                    self.assertEqual(stderr, "")
+                    report = json.loads(stdout)
+                    self.assertEqual(code, 0, report["abstention_reasons"])
+                    self.assertEqual(report["ridges_detected"], count)
+                    if case != "all-matched":
+                        self.assertEqual(report["estimated_pair"], ["pass-0", "pass-1"])
+                    self.assertLess(np.linalg.norm(np.array(report["estimated_enu_m"]) - truth), 40)
+                    self.assertEqual(len(map_data(out / "result-map.html")["tracks"]), 2)
+                    if count == 3:
+                        audit = report["audio_audit"]
+                        selected = audit["matched_ridge_indices"]
+                        self.assertEqual(report["estimated_pair"], [f"pass-{i}" for i in selected])
+                        if case == "unmatched-third":
+                            self.assertEqual(selected, [0, 1])
+                            self.assertGreater(audit["selected"][2]["audio_quality"], audit["selected"][0]["audio_quality"])
 
 
 class TwoClipIntakeTests(unittest.TestCase):

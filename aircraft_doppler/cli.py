@@ -43,8 +43,8 @@ def main():
     locate = sub.add_parser(
         "locate", help="Find flyover ridges and rank location candidates using a supplied track catalogue")
     locate.add_argument("--audio", required=True, type=Path,
-                        help="Local PCM WAV or FFmpeg-readable audio/video; first clip when using two files")
-    locate.add_argument("--second-audio", type=Path, help="Optional later clip from the same stationary recorder")
+                        help="One local audio/video recording with two or more flyovers (PCM WAV or FFmpeg-readable)")
+    locate.add_argument("--second-audio", type=Path, help="Optional later clip from the same stationary recorder if the flyovers are in separate files")
     locate.add_argument("--clip-gap-s", type=float,
                         help="Seconds from the first clip's start to the second clip's start")
     locate.add_argument("--tracks", required=True, type=Path,

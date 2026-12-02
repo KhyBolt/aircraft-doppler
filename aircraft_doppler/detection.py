@@ -149,7 +149,7 @@ FIELD_BANDS_HZ = ((60, 200), (150, 350), (275, 450))
 
 
 def detect_field_events(spec, sound_speed_mps=343.0, *, edge_aware=True, max_events=2):
-    """Select up to two disjoint ridges using audio alone and fixed bands."""
+    """Select ranked disjoint ridges using audio alone and fixed bands."""
     proposals, rejected = [], []
     for low, high in FIELD_BANDS_HZ:
         f, audio_db, evidence, dt, peaks = _find_tonal_peaks(spec, low, high)

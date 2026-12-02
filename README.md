@@ -8,20 +8,22 @@ From the repository root, run `python -m pip install -r requirements-verified.tx
 
 ## Analyze a local recording
 
-Use two non-overlapping clips you have permission to analyze, recorded from the same spot. Put the earlier flyover first. You’ll also need a CSV of nearby flight tracks; the tool doesn’t download them for you.
+Use a single audio or video file you have permission to analyze, recorded from one spot with two or more audible flyovers. The tool finds up to four distinct Doppler pitch curves from the audio itself, then looks for the best-fitting pair in nearby flight tracks. You don’t need to mark the flyovers or identify the planes.
 
 ```sh
-python -m aircraft_doppler locate --audio first.wav --second-audio second.wav --clip-gap-s 180 --tracks regional.csv --start-utc 2026-06-01T14:00:00Z --time-radius-s 120 --area-center 40.00 -105.25 1600 --area-width-km 8 --output runs/local
+python -m aircraft_doppler locate --audio recording.mp4 --tracks regional.csv --start-utc 2026-06-01T14:00:00Z --time-radius-s 120 --area-center 40.00 -105.25 1600 --area-width-km 8 --output runs/local
 ```
 
-- **Timing:** Here the clips start 180 seconds apart. The search covers two minutes either side of the first clip’s approximate UTC start.
+- **Timing:** The search covers two minutes either side of the recording’s approximate UTC start.
 - **Area:** Here the square is 8 km wide. Give its center as latitude, longitude and recorder height in metres above the WGS84 ellipsoid.
 - **Result:** Open `runs/local/result-map.html` in a browser. If there’s a match, the map marks the best fit; `inference.json` says whether the checks support it. Use a new or empty output folder each time.
+
+If the flyovers are in separate, non-overlapping files from the same spot, pass the earlier one to `--audio` and add `--second-audio second.wav --clip-gap-s 180` (the number of seconds between the two file starts).
 
 <details>
 <summary>Track CSV format</summary>
 
-Use `flight_id,time_s,latitude,longitude,altitude_ellipsoid_m`, with time in Unix UTC seconds and height in WGS84 ellipsoid metres. Include tracks covering both clips across the time window, allowing for sound travel time. Split tracks at gaps over 15 seconds; give each segment a new `flight_id` and keep the same `aircraft_id` for segments of the same plane.
+Use `flight_id,time_s,latitude,longitude,altitude_ellipsoid_m`, with time in Unix UTC seconds and height in WGS84 ellipsoid metres. Include tracks covering the recording across the time window, allowing for sound travel time. Split tracks at gaps over 15 seconds; give each segment a new `flight_id` and keep the same `aircraft_id` for segments of the same plane.
 
 </details>
 
