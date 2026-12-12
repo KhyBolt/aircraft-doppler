@@ -15,6 +15,9 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - aircraft_doppler/corroboration.py
 - aircraft_doppler/demo.py
 - aircraft_doppler/detection.py
+- aircraft_doppler/egm2008.npy
+- aircraft_doppler/elevation.py
+- aircraft_doppler/example.py
 - aircraft_doppler/hardened.py
 - aircraft_doppler/harmonics.py
 - aircraft_doppler/heatmap.py
@@ -96,6 +99,8 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - requirements-verified.txt
 - tests/test_archive.py
 - tests/test_corroboration.py
+- tests/test_elevation.py
+- tests/test_example.py
 - tests/test_field_audio.py
 - tests/test_intake.py
 - tests/test_livermore_replay.py

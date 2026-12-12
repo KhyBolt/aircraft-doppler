@@ -2,82 +2,12 @@
 
 import argparse
 import hashlib
-import io
 import json
 from pathlib import Path
-import re
-from urllib.request import Request, urlopen
 import wave
 from zipfile import ZipFile
 
-
-class RangeFile(io.RawIOBase):
-    def __init__(self, url, max_bytes):
-        self.url = url
-        self.max_bytes = max_bytes
-        self.fetched = 0
-        self.position = 0
-        self.buffer = b""
-        self.buffer_start = 0
-        self.size = None
-        self.block(0, 1)
-
-    def block(self, start, stop):
-        length = stop - start
-        if self.fetched + length > self.max_bytes:
-            raise ValueError(f"Remote read would exceed the {self.max_bytes:,}-byte cap")
-        request = Request(self.url, headers={
-            "Range": f"bytes={start}-{stop - 1}",
-            "Accept-Encoding": "identity",
-            "User-Agent": "Aircraft-Doppler-Benchmark/1.0",
-        })
-        with urlopen(request, timeout=30) as response:
-            interval = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)",
-                                    response.headers.get("Content-Range", ""))
-            if response.status != 206 or not interval:
-                raise ValueError("Archive server did not honor the bounded byte range")
-            first, last, size = map(int, interval.groups())
-            if first != start or last != stop - 1 or self.size not in (None, size):
-                raise ValueError("Archive server returned a different range or file size")
-            data = response.read(length + 1)
-        if len(data) != length:
-            raise ValueError("Archive byte range was truncated")
-        self.size = size
-        self.fetched += length
-        return data
-
-    def readable(self):
-        return True
-
-    def seekable(self):
-        return True
-
-    def tell(self):
-        return self.position
-
-    def seek(self, offset, whence=io.SEEK_SET):
-        origin = {io.SEEK_SET: 0, io.SEEK_CUR: self.position, io.SEEK_END: self.size}
-        position = origin[whence] + offset
-        if position < 0:
-            raise OSError("Cannot seek before the archive")
-        self.position = position
-        return self.position
-
-    def read(self, size=-1):
-        stop = self.size if size < 0 else min(self.size, self.position + size)
-        if self.position >= stop:
-            return b""
-        parts = []
-        while self.position < stop:
-            buffer_stop = self.buffer_start + len(self.buffer)
-            if not self.buffer_start <= self.position < buffer_stop:
-                self.buffer_start = self.position
-                buffer_stop = min(self.size, max(stop, self.position + 4 * 2**20))
-                self.buffer = self.block(self.position, buffer_stop)
-            end = min(stop, buffer_stop)
-            parts.append(self.buffer[self.position - self.buffer_start:end - self.buffer_start])
-            self.position = end
-        return b"".join(parts)
+from aircraft_doppler.example import RangeFile
 
 
 def main():

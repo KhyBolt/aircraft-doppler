@@ -169,6 +169,7 @@ function populate() {
     data.status === "archive_timeout" ? "Flight archive timed out" :
     data.status === "archive_unavailable" ? "Flight archive unavailable" :
     data.status === "archive_no_tracks" ? "No usable archived flight tracks" :
+    data.status === "height_unavailable" ? "Terrain height unavailable" :
     data.status === "weather_unavailable" ? "Weather data unavailable" :
     data.audio_ridges === 0 ? "No usable flyover detected" : "No verified location");
   byId("assessment").classList.toggle("supported", data.accepted);
@@ -277,6 +278,13 @@ function populate() {
     addDetail(provenance, "Track source", data.catalogue_segments
       ? "Supplied catalogue · " + data.catalogue_segments + " segments"
       : "No catalogue loaded");
+  }
+  if (data.terrain?.status === "loaded") {
+    const heights = data.terrain.elevation_m;
+    const relief = Math.round(Math.max(...heights) - Math.min(...heights));
+    addDetail(provenance, "Estimated ground height", data.terrain.height_ellipsoid_m + " m above the WGS84 ellipsoid");
+    addDetail(provenance, "Terrain", "The five samples span " + relief + " m in height. The search uses one height for the whole area.");
+    addDetail(provenance, "Terrain source", data.terrain.attribution);
   }
   if (data.atmosphere?.status === "loaded") {
     addDetail(provenance, "Wind and temperature", data.atmosphere.model + " · " + data.atmosphere.attribution);

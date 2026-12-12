@@ -414,14 +414,18 @@ class ArchiveIntakeTests(unittest.TestCase):
             recording = path / "silence.wav"
             wavfile.write(recording, 2000, np.zeros(16000, dtype=np.int16))
             out = path / "out"
-            with patch("aircraft_doppler.intake.fetch_regional_tracks") as fetch:
+            with (patch("aircraft_doppler.intake.fetch_regional_tracks") as fetch,
+                  patch("aircraft_doppler.intake.fetch_height") as ground):
                 code, stdout, stderr = invoke(
                     "locate", "--audio", recording, "--start-utc", "2024-04-07T16:34:18Z",
-                    "--area-center", 0, 0, 0, "--output", out)
+                    "--area-center", 0, 0, "auto", "--output", out)
             fetch.assert_not_called()
+            ground.assert_not_called()
             self.assertEqual((code, stderr), (2, ""))
             report = json.loads(stdout)
             self.assertEqual(report["flight_data"]["status"], "not_requested")
+            self.assertEqual(report["terrain"]["status"], "not_requested")
+            self.assertIsNone(report["area_center_lat_lon_ellipsoid_m"][2])
             self.assertEqual(report["outcome"], "no_supported_ridge")
             with patch("aircraft_doppler.intake.fetch_regional_tracks") as fetch:
                 args = ("locate", "--audio", recording, "--start-utc", "2024-04-07T16:34:18Z",
@@ -605,6 +609,28 @@ class TwoClipIntakeTests(unittest.TestCase):
         self.assertEqual(grid["stages"][0]["attempted_positions"], 9)
         for stage in grid["stages"]:
             self.assertTrue(all(abs(east) <= 500 and abs(north) <= 500 for east, north, *_ in stage["points"]))
+
+        # At the equatorial origin the geoid is 17.2 m above WGS84.
+        # A matching terrain estimate must reproduce the manual-height grid.
+        auto = (*options, "--area-center", 0, 0, "auto", "--clip-gap-s", gap, "--time-radius-s", 4)
+        payload = io.BytesIO(json.dumps({"elevation": [-17.2]*5}).encode())
+        with (patch("aircraft_doppler.wide.detect_field_events", side_effect=detect),
+              patch("aircraft_doppler.elevation.urlopen", return_value=payload)):
+            _, stdout, stderr = self.locate("ground", *auto)
+        self.assertEqual(stderr, "")
+        self.assertEqual(json.loads(stdout)["terrain"]["height_ellipsoid_m"], 0)
+        self.assertEqual((self.root/"ground"/"evaluated-grid.json").read_bytes(),
+                         (self.root/"shared"/"evaluated-grid.json").read_bytes())
+        self.assertIn("Copernicus", map_data(self.root/"ground"/"result-map.html")["terrain"]["attribution"])
+        with (patch("aircraft_doppler.wide.detect_field_events", side_effect=detect),
+              patch("aircraft_doppler.elevation.urlopen", side_effect=OSError())):
+            code, stdout, stderr = self.locate("unavailable", *auto, "--published-reference", 0, 0)
+        self.assertEqual((code, stderr), (2, ""))
+        unavailable = json.loads(stdout)
+        self.assertEqual(unavailable["status"], "height_unavailable")
+        self.assertIsNone(unavailable["area_center_lat_lon_ellipsoid_m"][2])
+        self.assertIsNone(unavailable["diagnostic_candidate"])
+        self.assertNotIn("estimated_lat_lon", unavailable)
 
         for output, clip_gap, radius in (("tight-clock", gap, 1), ("wrong-gap", gap + 8, 12)):
             with self.subTest(output=output), patch("aircraft_doppler.wide.detect_field_events", side_effect=detect):

@@ -120,6 +120,8 @@ def great_circle_m(a, b):
 
 def _reference_location(reference, origin, mercator):
     lat, lon, height = origin
+    if height is None:
+        height = 0.  # Display only, when no terrain was retrieved or no search was possible.
     position = geodetic_to_ecef(*reference, height)
     if mercator:
         xy = _project(reference, lambda point: point, lon, True)
@@ -193,6 +195,7 @@ def write_result_map(path, result, fit, grids, tracks, to_lat_lon, *, published_
         "center": [latitude, longitude],
         "clock_anchor": result["supplied_start_utc"],
         "fitted_start": result.get("estimated_audio_start_utc"),
+        "terrain": result.get("terrain"),
         "atmosphere": result.get("atmosphere"),
         "verification": result.get("verification", {}).get("matched_passes", []),
         "clock_half_width_s": result["clock_half_width_s"],

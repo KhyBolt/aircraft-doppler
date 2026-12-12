@@ -23,6 +23,12 @@ def _print_location(result, output):
             print(result["guidance"])
     if result["ridges_detected"] is not None:
         print(f"Pitch traces   {result['ridges_detected']}    Flight segments   {result['track_segments']}")
+    if result.get("terrain", {}).get("status") == "loaded":
+        terrain = result["terrain"]
+        print(f"Estimated height    {terrain['height_ellipsoid_m']} m above the WGS84 ellipsoid")
+        relief = max(terrain["elevation_m"]) - min(terrain["elevation_m"])
+        print(f"Sampled terrain varies by {relief:g} m. The search assumes one height everywhere.")
+        print(terrain["attribution"])
     if "saved_csv" in result["flight_data"]:
         print(f"Offline tracks      {output / result['flight_data']['saved_csv']}")
     if "saved_json" in result["atmosphere"]:
@@ -76,30 +82,34 @@ def main():
                          help="Read a regional flight CSV offline instead of fetching adsb.lol history")
     history.add_argument("--save-tracks", action="store_true",
                          help="Save the downloaded regional flights as tracks.csv in the output for offline reuse")
-    locate.add_argument("--weather", metavar="auto|FILE",
-                        help="Optional historical wind and temperature. 'auto' sends the rounded center and "
-                             "dates to Open-Meteo (noncommercial use). A saved weather.json works offline.")
     locate.add_argument("--start-utc", required=True,
                         help="Approximate UTC of the first decoded audio sample, with timezone")
     locate.add_argument("--time-radius-s", type=int, default=80, metavar="1..3600",
                         help="Search this many seconds either side of --start-utc (default: 80)")
-    locate.add_argument("--area-center", required=True, nargs=3, type=float,
-                        metavar=("LAT", "LON", "ELLIPSOID_HEIGHT_M"),
-                        help="WGS84 center and recorder height for a flat square search area")
+    locate.add_argument("--area-center", required=True, nargs=3,
+                        metavar=("LAT", "LON", "HEIGHT_M|auto"),
+                        help="WGS84 center and recorder height above the ellipsoid in metres. Use auto "
+                             "to send rounded area samples to Open-Meteo for terrain height (noncommercial).")
     locate.add_argument("--area-width-km", type=int, default=10, metavar="1..30",
                         help="Full side length of the search square in kilometres (default: 10)")
     locate.add_argument("--published-reference", type=float, nargs=2, metavar=("LAT", "LON"),
                         help="Optional deliberately published benchmark point, shown only on the result map")
     locate.add_argument("--channel", type=int,
                         help="Use only this channel (default: try 0, then 1 if more passes are needed)")
-    locate.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1), metavar="1..16",
-                        help="CPU processes to score locations (default up to 4). Use 1 on low-memory machines.")
-    locate.add_argument("--max-seconds", type=int, default=120, choices=range(1, 541), metavar="1..540",
-                        help="Cooperative search time budget in seconds")
-    locate.add_argument("--output", type=Path, required=True,
-                        help="New or empty directory for inference.json and result-map.html")
-    locate.add_argument("--json", action="store_true",
-                        help="Print the full report in a terminal. Piped output is always JSON.")
+    example = sub.add_parser(
+        "example", help="Download two public Livermore phone clips and locate them with archived flights")
+    for command in (locate, example):
+        command.add_argument("--weather", metavar="auto|FILE",
+                            help="Optional historical wind and temperature. 'auto' sends the rounded center and "
+                                 "dates to Open-Meteo (noncommercial use). A saved weather.json works offline.")
+        command.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1), metavar="1..16",
+                            help="CPU processes to score locations (default up to 4). Use 1 on low-memory machines.")
+        command.add_argument("--max-seconds", type=int, default=120, choices=range(1, 541), metavar="1..540",
+                            help="Cooperative search time budget in seconds")
+        command.add_argument("--output", type=Path, required=True,
+                            help="New or empty directory for analysis results")
+        command.add_argument("--json", action="store_true",
+                            help="Print the full report in a terminal. Piped output is always JSON.")
     run = sub.add_parser("search",help="Search supplied bounded candidates and normalized tracks")
     run.add_argument("--tracks",required=True)
     run.add_argument("--candidates",required=True)
@@ -156,27 +166,26 @@ def main():
     elif args.command == "terrain-grid":
         from .io import write_geographic_grid
         print(write_geographic_grid(args.bounds,args.spacing,args.dem,args.geoid,args.output,args.mic_height))
-    elif args.command == "locate":
+    elif args.command in ("locate", "example"):
         from .intake import locate_recording
         interactive = not args.json and sys.stdout.isatty()
 
         def progress(message):
             print(message, file=sys.stderr, flush=True)
 
+        options = vars(args).copy()
+        del options["command"], options["json"]
         try:
-            result = locate_recording(args.audio, args.tracks, args.start_utc, args.area_center,
-                                      args.output, channel=args.channel, max_seconds=args.max_seconds,
-                                      published_reference=args.published_reference, second_audio=args.second_audio,
-                                      clip_gap_s=args.clip_gap_s, area_width_km=args.area_width_km,
-                                      time_radius_s=args.time_radius_s, save_tracks=args.save_tracks,
-                                      weather=args.weather, workers=args.workers, second_start_utc=args.second_start_utc,
-                                      progress=progress if interactive and sys.stderr.isatty() else None)
+            if args.command == "example":
+                from .example import example_inputs
+                options.update(example_inputs(args.output), output=args.output / "result")
+            result = locate_recording(**options, progress=progress if interactive and sys.stderr.isatty() else None)
         except (OSError, ValueError) as error:
             parser.error(str(error))
         if not interactive:
             print(json.dumps(result, indent=2, allow_nan=False))
         else:
-            _print_location(result, args.output)
+            _print_location(result, options["output"])
         return 0 if result["status"] == "supported_under_model" else 2
     elif args.command == "search":
         import numpy as np

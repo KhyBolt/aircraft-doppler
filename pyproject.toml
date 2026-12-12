@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aircraft-doppler-reconstruction"
-version = "0.5.1"
+version = "0.6.0"
 description = "Experimental aircraft-acoustic observer localization using retarded-time physics"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24", "scipy>=1.10", "pandas>=2.0", "matplotlib>=3.7"]
@@ -20,4 +20,4 @@ aircraft-doppler = "aircraft_doppler.cli:main"
 include = ["aircraft_doppler*"]
 
 [tool.setuptools.package-data]
-aircraft_doppler = ["result_map.html"]
+aircraft_doppler = ["result_map.html", "egm2008.npy"]

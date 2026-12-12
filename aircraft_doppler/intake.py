@@ -13,6 +13,7 @@ from scipy.interpolate import make_smoothing_spline
 from scipy.linalg import solveh_banded
 
 from .archive import ArchiveError, ArchiveTimeout, fetch_regional_tracks
+from .elevation import fetch_height
 from .io import load_tracks
 from .physics import geodetic_to_ecef
 from .result_map import diagnostic_candidate, read_scored_grids, write_evaluated_grid, write_result_map
@@ -93,6 +94,8 @@ def _lat_lon(point):
 
 def _guidance(result, max_seconds):
     """Suggest a next step based on the stage reached, without using a rejected point."""
+    if result["status"] == "height_unavailable":
+        return "Retry or replace auto with an estimated height above the WGS84 ellipsoid in metres."
     if result["status"] == "weather_unavailable":
         return "Retry with matching saved weather or omit --weather to use still air."
     if result["status"] == "archive_no_tracks":
@@ -142,7 +145,11 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=N
     if not isinstance(time_radius_s, int) or not 1 <= time_radius_s <= 3600:
         raise ValueError("--time-radius-s must be a whole number from 1 to 3600")
     edge_m = area_width_km * 500
-    area_center = tuple(area_center)
+    lat, lon, height = area_center
+    terrain = {"status": "not_requested"} if height == "auto" else None
+    # The initial frame also lets us draw the area if no flyover is heard.
+    # A search with automatic height must first obtain its terrain estimate.
+    area_center = (float(lat), float(lon), 0. if terrain is not None else float(height))
     origin, enu = _local_frame(area_center)
     if published_reference is not None:
         # Validate before running; this point is never used by the solver.
@@ -172,7 +179,7 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=N
         archive_info["status"] = "loaded"
 
     def retrieve(report):
-        nonlocal catalogue
+        nonlocal catalogue, area_center, origin, enu
         duration = report["recording_duration_s"] if second_audio is None else (
             clip_gap_s + report["clip_durations_s"][1])
         start = anchor.timestamp() - time_radius_s - ARCHIVE_PRE_ROLL_S
@@ -199,6 +206,18 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=N
                 return None
             if save_csv is not None:
                 archive_info.update(saved_csv=save_csv.name, saved_csv_sha256=_sha256(save_csv))
+
+        if terrain is not None:
+            if progress:
+                progress("Estimating ground height...")
+            try:
+                terrain.update(fetch_height(area_center, area_width_km, deadline))
+            except (OSError, ValueError) as error:
+                terrain["status"] = "unavailable"
+                report.update(status="height_unavailable", abstention_reasons=[str(error)])
+                return None
+            area_center = (*area_center[:2], float(terrain["height_ellipsoid_m"]))
+            origin, enu = _local_frame(area_center)
 
         local = []
         digest = sha256()
@@ -264,7 +283,7 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=N
     ridges = fit.get("audio_only_detection", fit.get("audio_audit", {}).get("accepted", []))
     used = {item.get("channel", 0) for item in ridges}
     result = {
-        "status": fit["status"] if fit["status"].startswith(("archive_", "weather_")) or fit["status"] == "timed_out" else "abstained",
+        "status": fit["status"] if fit["status"].startswith(("archive_", "weather_", "height_")) or fit["status"] == "timed_out" else "abstained",
         "supplied_start_utc": anchor.isoformat(),
         "profile": fit.get("profile"),
         "clock_half_width_s": time_radius_s,
@@ -278,6 +297,10 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=N
         "atmosphere": conditions,
         "abstention_reasons": fit.get("abstention_reasons", []),
     }
+    if terrain is not None:
+        result["terrain"] = terrain
+        if terrain["status"] != "loaded":
+            result["area_center_lat_lon_ellipsoid_m"][2] = None
     if "inputs_sha256" in fit:
         result["input_sha256"] = {"audio": fit["inputs_sha256"]["wav"]}
         if tracks is not None:
@@ -304,7 +327,7 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=N
         })
     result["diagnostic_candidate"] = diagnostic_candidate(
         fit.get("best_fit_diagnostic"), to_lat_lon, result["status"])
-    if result["status"].startswith(("archive_", "weather_")):
+    if result["status"].startswith(("archive_", "weather_", "height_")):
         result["outcome"] = result["status"]
     elif result["status"] == "timed_out":
         result["outcome"] = "time_budget_reached"

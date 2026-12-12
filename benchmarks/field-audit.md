@@ -103,6 +103,22 @@ We moved the start of the second clip by 31 seconds in each of the four audio te
 
 V8 can only reject a previously reported position. We replayed the 181 answers with the [new test](flight-checks.md#can-we-catch-a-bad-location-when-both-flights-are-right), including the five-second edits. It kept 180 with the same coordinates. One Opus pair without weather lost its location, reducing that count from 14 to 13. The original WAV counts stayed at 13 without weather and 19 with weather.
 
+## What if I don't know the height?
+
+The `auto` option estimates a single height for the recorder. At 145 additional locations the median difference from the terrain reference was 11 m. The largest difference was 335 m.
+
+| Height used for the search | Median absolute difference | 90th percentile | Largest difference |
+| --- | ---: | ---: | ---: |
+| Terrain at the rounded center, no conversion | 32 m | 94 m | 535 m |
+| Center converted to the WGS84 ellipsoid | 15 m | 62 m | 506 m |
+| Median of five samples with conversion | 11 m | 54 m | 335 m |
+
+The tool samples the rounded center and the middle of each quadrant. In 74 areas the samples differed by at least 50 m. Fifteen of those areas had height errors over 50 m. Only one of the other 71 areas did. Use a measured recorder height if you have one.
+
+We chose the method before checking these 145 locations. The area centers were displaced by up to 4 km independently east and north, using random seed 98104635. We compared to the study's published terrain heights converted with the full EGM2008 grid. The reference describes ground elevation. We have no survey of microphone height.
+
+**Effect on recording positions.** We repeated the v8 searches with the estimated height. On the 53 phone pairs the 96 m approximation replaced 90 m. Estimates rose from 13 to 14 in still air and from 19 to 20 with weather. All selected paths remained consistent with the study tracks. No location passed with a missing flight or a 31-second gap error. A five-second error still passed five times per setting. The 20 outdoor recordings returned three positions in each setting, down from four with weather. Weather-assisted errors were 38, 120 and 197 m. A better height estimate does not guarantee a closer position.
+
 ## What if the right aircraft is missing?
 
 The first [1,200 newly generated trials](../evidence/field-reserved-v3.csv) exposed an error in v3. Of 600 ordinary positive recordings, v3 found two traces in all 600, returned 314 locations with the correct flights, and got 302 within 150 m. It also returned one location on the 600 controls. The point was only 31 m away, **but one of the aircraft was wrong**. That still counts as a failure.

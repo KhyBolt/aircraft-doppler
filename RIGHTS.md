@@ -77,3 +77,24 @@ checksums. The clips are downloaded into the ignored `runs/` directory.
 The checker emits only track counts and checksums. The linked
 DopplerTrack result is a separate comparator with supplied tracks and
 timing, credited in the input guide.
+
+## Optional ground elevation
+
+The `auto` height uses [Copernicus DEM GLO-90](https://doi.org/10.5270/ESA-c5d3d65) via the [Open-Meteo Elevation API](https://open-meteo.com/en/docs/elevation-api) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The tool samples five rounded points, takes the median, adds the local geoid height and rounds to metres. The free API is for [noncommercial use](https://open-meteo.com/en/terms).
+
+The package includes a reduced copy of the [public domain NGA EGM2008 model](https://cdn.proj.org/us_nga_README.txt) to convert terrain elevations into ellipsoidal heights. The source is the [2.5 arc minute GeoTIFF](https://cdn.proj.org/us_nga_egm08_25.tif) distributed by PROJ, with SHA-256 `4191d471eefebf24091b56dbc604353cb3b8cf8cc70e448bb9ae56a272bef17a`.
+
+To reproduce `aircraft_doppler/egm2008.npy`, save that TIFF at the root of the checkout and run this with NumPy and Pillow. Pillow is only needed for regeneration.
+
+```python
+from PIL import Image
+import numpy as np
+
+with Image.open("us_nga_egm08_25.tif") as source:
+    metres = np.array(source)
+assert metres.shape == (4321, 8640)
+decimetres = np.rint(metres[::12, ::12] * 10).astype("<i2")
+np.save("aircraft_doppler/egm2008.npy", decimetres, allow_pickle=False)
+```
+
+The reduced grid starts at 90° N, 180° W and uses half-degree spacing. The tool interpolates between nodes and wraps longitude. Across the original grid nodes, absolute differences from the full model had a median of 0.05 m, a 99th percentile of 0.82 m and a maximum of 6.67 m. These numbers measure grid reduction only. [The terrain approximation](benchmarks/field-audit.md#what-if-i-dont-know-the-height) introduces a separate error.
