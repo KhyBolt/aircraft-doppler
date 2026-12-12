@@ -14,6 +14,8 @@ python -m pip install "aircraft-doppler-reconstruction[media] @ https://github.c
 
 This installs the solver and an FFmpeg fallback for common audio and video formats. There’s no flight database to set up or API key to enter. The first analysis downloads the regional tracks it needs.
 
+To update an existing install, rerun the command with `--upgrade`. Check it with `aircraft-doppler --version`. If you have an older checkout, run the commands below outside that folder so Python uses the installed copy. Each new `inference.json` records the version that produced it.
+
 <details>
 <summary>Creating an environment or installing from a checkout</summary>
 

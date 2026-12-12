@@ -12,6 +12,7 @@ from unittest.mock import patch
 import numpy as np
 from scipy.io import wavfile
 
+from aircraft_doppler import __version__
 from aircraft_doppler.archive import ArchiveError, ArchiveTimeout
 from aircraft_doppler.audio import _decode_media, audio_channels, read_audio
 from aircraft_doppler.benchmark import _write_json
@@ -48,6 +49,9 @@ def invoke(*args, terminal=False):
 
 
 class LocationSummaryTests(unittest.TestCase):
+    def test_installed_version(self):
+        self.assertEqual(invoke("--version"), (0, f"aircraft-doppler {__version__}\n", ""))
+
     def test_terminal_hides_unverified_coordinates_and_redirects_preserve_json(self):
         report = {"status": "abstained", "diagnostic_candidate": {"lat_lon": [1.23456, 2.34567]},
                   "ridges_detected": 1, "track_segments": 32,
@@ -588,6 +592,7 @@ class TwoClipIntakeTests(unittest.TestCase):
         written = {call.args[0].name: call.args[1] for call in write_json.call_args_list}
         report = json.loads(stdout)
         self.assertEqual(report["ridges_detected"], 2)
+        self.assertEqual(report["version"], __version__)
         self.assertEqual(report["clip_durations_s"], [45, 48])
         self.assertEqual(report["recording_duration_s"], 93)
         self.assertEqual(report["clip_start_gap_s"], gap)

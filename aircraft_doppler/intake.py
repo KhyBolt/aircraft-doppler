@@ -12,6 +12,7 @@ import numpy as np
 from scipy.interpolate import make_smoothing_spline
 from scipy.linalg import solveh_banded
 
+from . import __version__
 from .archive import ArchiveError, ArchiveTimeout, fetch_regional_tracks
 from .elevation import fetch_height
 from .io import load_tracks
@@ -285,6 +286,7 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=N
     result = {
         "status": fit["status"] if fit["status"].startswith(("archive_", "weather_", "height_")) or fit["status"] == "timed_out" else "abstained",
         "supplied_start_utc": anchor.isoformat(),
+        "version": __version__,
         "profile": fit.get("profile"),
         "clock_half_width_s": time_radius_s,
         "area_center_lat_lon_ellipsoid_m": list(area_center),

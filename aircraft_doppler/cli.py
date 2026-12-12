@@ -38,6 +38,7 @@ def _print_location(result, output):
 
 def main():
     parser = argparse.ArgumentParser(description="Estimate a stationary recorder's location from aircraft flyovers.")
+    parser.add_argument("--version", action="version", version=f"aircraft-doppler {__version__}")
     sub = parser.add_subparsers(dest="command",required=True)
     demo = sub.add_parser("demo",help="Run an independent synthetic two-flyover benchmark")
     demo.add_argument("--output",default="validation/demo")

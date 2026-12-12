@@ -103,6 +103,12 @@ We moved the start of the second clip by 31 seconds in each of the four audio te
 
 V8 can only reject a previously reported position. We replayed the 181 answers with the [new test](flight-checks.md#can-we-catch-a-bad-location-when-both-flights-are-right), including the five-second edits. It kept 180 with the same coordinates. One Opus pair without weather lost its location, reducing that count from 14 to 13. The original WAV counts stayed at 13 without weather and 19 with weather.
 
+### How much does the rough location or time affect the answer?
+
+We changed the search center and start time for each of the 53 phone pairs three times. We used the same recordings, weather and flight files each time. V8 returned 19, 20 and 19 locations. All 19 original estimates appeared in every run. The largest change across those 57 repeats was **3.03 m**. The extra location was 133 m from the study point. The repeated estimates could still be up to 365 m from it.
+
+The 10 km square moved independently by up to 1.4 km east or west and north or south. Both clip starts moved together by up to 70 seconds within the ±80 second search window. We used uniform draws with NumPy’s default generator seeded by `[7349271, pair_index, repeat_index]`, counting from zero. Adding a separate 31-second error to the second clip in the first repeat gave no locations in all 53 tests. These trials test the search with the same reports. A new download after changing the area or time could return different flights.
+
 ## What if I don't know the height?
 
 The `auto` option estimates a single height for the recorder. At 145 additional locations the median difference from the terrain reference was 11 m. The largest difference was 335 m.
