@@ -37,6 +37,20 @@ We replayed the 400 windy and traffic-noise trials with the same audio, area, ti
 
 The same timing error recurred with perturbed weather. This experiment measures sensitivity to wind and temperature. It cannot tell you how accurate a forecast is at the recorder. On the [53 real phone pairs](field-audit.md), both versions returned eight locations in still air and 14 with historical weather. The recordings came from only two sites.
 
+## Can a short edit move the result?
+
+Yes. We simulated 250 pairs of steady tones, then changed only when the second aircraft was heard. Each seed keeps the same flights, weather, noise, receiver and recording timestamp across all five trials. The direction of the shift varies by seed. The shifted recordings are timing controls. Any estimate on those counts as a failure, even if it chose both correct flights.
+
+| Second sound shifted by | v5 locations | v6 locations | v6 wrong flight pairs | v6 largest error |
+| --- | ---: | ---: | ---: | ---: |
+| 0 s | 199/250 | 196/250 | 0 | 94 m |
+| 5 s | 14/250 | 14/250 | 0 | 1,517 m |
+| 10 s | 4/250 | 4/250 | 2 | 1,314 m |
+| 20 s | 4/250 | 4/250 | 3 | 1,251 m |
+| 40 s | 1/250 | 1/250 | 1 | 795 m |
+
+The v6 check asks whether allowing a different clock for each sound fits better at a distant location. It selects the strongest distant challenger using the training audio. If that fit also leads overall, a near tie on reserved audio is enough to withhold the location. This caught the 1,930 m error above. On the usual trials it returned 524 locations, 522 hits and zero locations on 1,200 controls. It still missed the same 23 edits in the new timing test and the same seven lookalike replacements. Preserve the original start times of both clips.
+
 ## Repeat the tests
 
 Use the matching solver revision. The upper seed is excluded. The two weather runs use generated JSON files and work offline.
@@ -47,4 +61,7 @@ python -m benchmarks.field_trials --variable --seeds 2200 2300 --jobs 4 --output
 python -m benchmarks.field_trials --substitute --seeds 2300 2500 --jobs 4 --output runs/similar.csv
 python -m benchmarks.field_trials --weather exact --seeds 2000 2200 --jobs 4 --output runs/known-weather.csv
 python -m benchmarks.field_trials --weather perturbed --seeds 2000 2200 --jobs 4 --output runs/weather-error.csv
+python -m benchmarks.field_trials --timing --seeds 3000 3250 --jobs 4 --output runs/timing.csv
 ```
+
+The timing command was added in v6. The v5 timing run used the same waveform generator with the same offsets.

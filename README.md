@@ -6,13 +6,26 @@ Where was a recording made? If the microphone stayed in one spot and caught two 
 
 ## Install
 
-Use Python 3.12. From the repository root, run `python -m venv .venv` once. Activate it with `.\.venv\Scripts\Activate.ps1` in PowerShell or `source .venv/bin/activate` on macOS and Linux. Then run
+Use Python 3.12. In a new virtual environment, install directly from GitHub with
+
+```sh
+python -m pip install "aircraft-doppler-reconstruction[media] @ https://github.com/KhyBolt/aircraft-doppler/archive/refs/heads/main.zip"
+```
+
+This installs the solver and an FFmpeg fallback for common audio and video formats. There’s no flight database to set up or API key to enter. The first analysis downloads the regional tracks it needs.
+
+<details>
+<summary>Creating an environment or installing from a checkout</summary>
+
+Run `python -m venv .venv` once. Activate it with `.\.venv\Scripts\Activate.ps1` in PowerShell or `source .venv/bin/activate` on macOS and Linux. If you already have the repository, use the tested dependency versions from its root in place of the GitHub install above.
 
 ```sh
 python -m pip install -c requirements-verified.txt ".[media]"
 ```
 
-This installs the solver and an FFmpeg fallback for common audio and video formats. PCM WAV works with the base install (`"."`). There’s no flight database to set up or API key to enter.
+PCM WAV works with the base install (`"."`).
+
+</details>
 
 ## Analyze a recording
 

@@ -104,6 +104,36 @@ class StabilityTests(unittest.TestCase):
         self.assertFalse(row["released"])
         self.assertIsNone(row["distance_m"])
 
+    def test_distant_cut_with_tied_predictions_cannot_verify_a_position(self):
+        from benchmarks.field_trials import trial
+
+        # A 31-second gap can move the fit by 1.93 km without changing
+        # either flight. Independent clocks fit the training data much
+        # better and predict the reserved blocks almost equally well.
+        for weather in (None, "perturbed"):
+            with self.subTest(weather=weather):
+                row = trial((2023, "clock"), weather=weather)
+                self.assertEqual(row["ridges"], 2)
+                self.assertEqual(row["status"], "abstained")
+                self.assertIsNone(row["distance_m"])
+
+    def test_timing_trial_moves_only_the_second_pass(self):
+        from benchmarks.field_trials import RATE, render, timing_trial
+
+        original, rows, truth = render(3011, "tone")
+        shifted, other_rows, other_truth = render(3011, "tone", gap_s=-5)
+        self.assertEqual(rows, other_rows)
+        assert_allclose(truth[0], other_truth[0])
+        self.assertEqual(truth[1:], other_truth[1:])
+        self.assertTrue(np.array_equal(original[:110*RATE], shifted[:110*RATE]))
+        self.assertFalse(np.array_equal(original, shifted))
+        clean = timing_trial((3011, 0))
+        self.assertTrue(clean["within_150m_with_pair"])
+        altered = timing_trial((3011, 5))
+        self.assertEqual(altered["gap_s"], -5)
+        self.assertFalse(altered["within_1km"])
+        self.assertEqual(altered["false_release"], altered["released"])
+
     def test_a_refitted_speed_cannot_rescue_a_missing_flight(self):
         from benchmarks.field_trials import trial
 

@@ -14,11 +14,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
-import pandas as pd
 from scipy.io import wavfile
 from scipy.signal import lfilter
 
 from aircraft_doppler.intake import locate_recording
+from aircraft_doppler.io import read_exact_csv
 from aircraft_doppler.weather import hourly_variables
 
 
@@ -133,8 +133,10 @@ def _weather_profile(c, wind, error_seed=None):
             "hourly": hours, "hourly_units": units}
 
 
-def render(seed, scenario, *, weather_path=None, perturb=False):
+def render(seed, scenario, *, weather_path=None, perturb=False, gap_s=None):
     kind, slopes, gap = _source(seed, scenario)
+    if gap_s is not None:
+        gap = gap_s
     variable = scenario in VARIABLE_PASSES+VARIABLE_CONTROLS
     count = 10 if variable else 6
     rng = np.random.default_rng(seed)
@@ -212,12 +214,13 @@ def render(seed, scenario, *, weather_path=None, perturb=False):
     return samples, rows, (observer, clock, expected)
 
 
-def trial(key, *, weather=None):
+def trial(key, *, weather=None, gap_s=None):
     seed, kind = key
     with TemporaryDirectory() as folder:
         root = Path(folder)
         profile = root/"weather.json" if weather else None
-        samples, rows, truth = render(seed, kind, weather_path=profile, perturb=weather == "perturbed")
+        samples, rows, truth = render(seed, kind, weather_path=profile,
+                                      perturb=weather == "perturbed", gap_s=gap_s)
         wav, flights = root/"audio.wav", root/"tracks.csv"
         wavfile.write(wav, RATE, samples)
         with flights.open("w", newline="", encoding="utf-8") as out:
@@ -227,18 +230,26 @@ def trial(key, *, weather=None):
         result = locate_recording(wav, flights, START, (0., 0., 0.), root/"out",
                                   time_radius_s=20, area_width_km=3, weather=profile)
     observer, clock, expected = truth
+    positive = kind in PASSES+VARIABLE_PASSES and not gap_s
     released = result["status"] == "supported_under_model"
     row = dict(seed=seed, kind=kind, ridges=result["ridges_detected"], status=result["status"],
                released=released, right_pair=None, distance_m=None, clock_error_s=None,
-               within_150m_with_pair=False, within_1km=False, false_release=kind not in PASSES+VARIABLE_PASSES and released)
+               within_150m_with_pair=False, within_1km=False, false_release=not positive and released)
     if released:
         distance = float(np.linalg.norm(result["estimated_enu_m"]-observer))
         error = datetime.fromisoformat(result["estimated_audio_start_utc"]).timestamp()-EPOCH-clock
         correct = result["estimated_pair"] == expected
         row.update(distance_m=distance, clock_error_s=error, right_pair=correct,
-                   within_150m_with_pair=kind in PASSES+VARIABLE_PASSES and correct and distance <= 150,
-                   within_1km=kind in PASSES+VARIABLE_PASSES and distance <= 1000)
+                   within_150m_with_pair=positive and correct and distance <= 150,
+                   within_1km=positive and distance <= 1000)
     return row
+
+
+def timing_trial(key):
+    """Keep everything but the second flyover's audio timing fixed per seed."""
+    seed, magnitude = key
+    gap_s = magnitude * int(np.random.default_rng(410591+seed).choice([-1, 1]))
+    return dict(gap_s=gap_s, **trial((seed, "tone"), gap_s=gap_s))
 
 
 def wide_trial(scene):
@@ -249,7 +260,7 @@ def wide_trial(scene):
         root = Path(folder)
         inputs = root/"case"
         make_scene(inputs, scene)
-        data = pd.read_csv(inputs/"tracks.csv", float_precision="round_trip")
+        data = read_exact_csv(inputs/"tracks.csv")
         xyz = data[["x_m", "y_m", "z_m"]].to_numpy()
         data = data.drop(columns=["x_m", "y_m", "z_m"])
         data.time_s += EPOCH
@@ -279,6 +290,8 @@ def main():
     suite = parser.add_mutually_exclusive_group()
     suite.add_argument("--wide", action="store_true", help="Use the seven fixed 27-minute cases")
     suite.add_argument("--variable", action="store_true", help="Extra traffic, engine changes and irregular cuts")
+    suite.add_argument("--timing", action="store_true",
+                       help="Replay each recording with 0, 5, 10, 20 and 40 s of second-pass timing error")
     suite.add_argument("--substitute", action="store_true",
                         help="Test a missing flight replaced by a similar trajectory, using --seeds")
     suite.add_argument("--weather", choices=("exact", "perturbed"),
@@ -293,6 +306,10 @@ def main():
     if args.wide:
         from aircraft_doppler.wide_fixture import SCENES
         keys = [scene for scene in SCENES if scene.split != "pilot"]
+        run = wide_trial
+    elif args.timing:
+        keys = [(seed, gap) for gap in (0, 5, 10, 20, 40) for seed in seeds]
+        run = timing_trial
     else:
         kinds = VARIABLE_PASSES+VARIABLE_CONTROLS if args.variable else PASSES+CONTROLS
         if args.substitute:
@@ -300,9 +317,9 @@ def main():
         if args.weather:
             kinds = ("wind", "traffic", "missing", "clock", "ambiguous")
         keys = [(seed, kind) for kind in kinds for seed in seeds]
+        run = partial(trial, weather=args.weather)
     with args.output.open("x", newline="", encoding="utf-8") as out, ProcessPoolExecutor(args.jobs) as pool:
         rows = []
-        run = wide_trial if args.wide else partial(trial, weather=args.weather)
         for row in pool.map(run, keys):
             if not rows:
                 writer = csv.DictWriter(out, fieldnames=list(row))
@@ -315,8 +332,10 @@ def main():
             elif len(rows) % len(seeds) == 0:
                 batch = rows[-len(seeds):]
                 out.flush()
-                metric = "within_150m_with_pair" if row["kind"] in PASSES+VARIABLE_PASSES else "false_release"
-                print(row["kind"], len(batch), "trials,", sum(r["released"] for r in batch),
+                positive = row["kind"] in PASSES+VARIABLE_PASSES and not row.get("gap_s")
+                metric = "within_150m_with_pair" if positive else "false_release"
+                label = f'{abs(row["gap_s"])}s offset' if args.timing else row["kind"]
+                print(label, len(batch), "trials,", sum(r["released"] for r in batch),
                       "estimates,", sum(r[metric] for r in batch), metric, flush=True)
         if args.wide and not all(r["passed"] for r in rows):
             raise SystemExit(1)

@@ -7,8 +7,8 @@ import json
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 
+from .io import read_exact_csv
 from .physics import geodetic_to_ecef
 from .wide import STAGES, SURVEY_M, XYZ
 
@@ -46,7 +46,7 @@ def read_scored_grids(directory):
         path = directory / f"grid_{spacing}m.csv"
         if not path.is_file():
             continue
-        table = pd.read_csv(path, usecols=XYZ + ["loss_hz2"], float_precision="round_trip")
+        table = read_exact_csv(path, usecols=XYZ + ["loss_hz2"])
         rows = table[XYZ + ["loss_hz2"]].to_numpy()
         original = np.array([first_spacing.setdefault(tuple(point), spacing)
                              for point in rows[:, :3]], dtype=int)

@@ -29,6 +29,14 @@ The [first field update](https://github.com/KhyBolt/aircraft-doppler/tree/5058c8
 
 </details>
 
+## What happened at 12 more sites?
+
+**No locations in this group.** We tested [v5](https://github.com/KhyBolt/aircraft-doppler/tree/144cbc6) at 12 previously unused stations from the same outdoor study. Six pairs included a jet. Four sites were within 10 km of a medium or large airport. Of the 12 half hours, seven produced at least two pitch traces. Six failed the pitch error check and one lacked enough usable sound for verification. With four minutes around each predicted pass, only four pairs produced two traces. Neither search returned a location in still air or with weather. No test timed out.
+
+Flight labels tell us that aircraft passed nearby. They do not tell us which sounds the recorder picked up. After scoring, we checked for a plausible path near each labelled pass using the published recorder position. We found one in 20 of 24 cases. Only six sites had paths spanning 20 seconds either side of **both** passes. This check used approximate timing, range and speed, so a different nearby aircraft could count as a match.
+
+We selected the first qualifying pair from the first hour, with different aircraft 250–1,560 seconds apart and two minutes of surrounding audio. We tested a half hour ending two minutes after the second pass, then two unedited four-minute excerpts. The search used the same width and time limits as above with new center shifts (seed 304882). Swapping whole recordings between sites or moving the second excerpt by 31 seconds gave zero locations in 24 mismatches per weather setting.
+
 ## How much audio should I keep?
 
 Keep the approach and departure. In a separate group of 30 stations we compared two short clips from each recorder with longer versions containing one extra minute on either side.

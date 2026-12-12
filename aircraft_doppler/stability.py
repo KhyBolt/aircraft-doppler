@@ -283,28 +283,27 @@ def check_stability(profile, indices, winner, same_audio, held, positions, edge,
     if not converged or fits[0] is None:
         reasons.append("The separate clock check did not converge")
     else:
-        # Keep the original best survey start as the primary test. Select
-        # one further distant challenge using training data only. With
-        # multiple starts require a material gain on held audio as well.
+        # Choose a single challenger on training data. If independent
+        # clocks prefer a different place, a tie on reserved audio cannot
+        # resolve the timing ambiguity. If the best split fit stays local,
+        # a distant runner-up needs a clear win on the reserved frames.
         distant = [fit for fit in converged if np.linalg.norm(fit.xy-fixed.xy) > MAX_SPAN_M]
-        split = fits[0]
-        primary_failed = (
-            np.linalg.norm(split.xy-fixed.xy) > MAX_SPAN_M and split.cost < ALTERNATIVE_LOSS_RATIO*fixed.cost
-            and pair.held_loss(split, held) < original_held)
-        if not primary_failed and distant:
-            split = min(distant, key=lambda fit: fit.cost)
+        best = min(converged, key=lambda fit: fit.cost)
+        split = min(distant, key=lambda fit: fit.cost, default=best)
         shift = float(np.linalg.norm(split.xy-fixed.xy))
         separate_held = pair.held_loss(split, held)
+        strongest = split.cost <= best.cost
+        held_limit = original_held / ALTERNATIVE_LOSS_RATIO if strongest else original_held * ALTERNATIVE_LOSS_RATIO
         audit["separate_clocks"] = {
             "starts": len(fits), "converged": len(converged), "distant": len(distant),
-            "primary_failed": bool(primary_failed),
+            "best_training_fit": bool(strongest), "heldout_limit_hz2": held_limit,
             "difference_s": float(abs(split.clocks[0]-split.clocks[1])), "position_shift_m": shift,
             "training_mse_hz2": split.cost, "heldout_mse_hz2": separate_held,
             "shared_clock_heldout_mse_hz2": original_held,
         }
-        if primary_failed or (shift > MAX_SPAN_M and split.cost < ALTERNATIVE_LOSS_RATIO*fixed.cost
-                              and separate_held < ALTERNATIVE_LOSS_RATIO*original_held):
-            reasons.append("Separate clocks predict the audio better at a distant position. Check for cuts or timing errors")
+        if (distant and split.cost < ALTERNATIVE_LOSS_RATIO*fixed.cost
+                and separate_held <= held_limit):
+            reasons.append("Separate clocks also explain the audio at a distant position. Check for cuts or timing errors")
 
     # Do the same aircraft still win after accounting for a modest engine
     # trend or an error in the nominal still-air speed of sound?

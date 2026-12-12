@@ -11,6 +11,15 @@ XYZ = {"x_m", "y_m", "z_m"}
 GEOGRAPHIC = {"latitude", "longitude", "altitude_ellipsoid_m"}
 
 
+def read_exact_csv(path, **options):
+    """Preserve the exported flight times, positions and scores on replay."""
+    # Since pandas 3.1 the default converter round-trips, and the old
+    # float_precision argument itself emits a warning on every command.
+    if tuple(map(int, pd.__version__.split(".")[:2])) < (3, 1):
+        options["float_precision"] = "round_trip"
+    return pd.read_csv(path, **options)
+
+
 def load_table(path):
     return pd.read_parquet(path) if Path(path).suffix.lower() == ".parquet" else pd.read_csv(path)
 
@@ -41,8 +50,7 @@ def _normalize_frame(data):
 
 
 def load_tracks(path, max_gap_s=15, *, return_frame=False):
-    data = (pd.read_csv(path, dtype={"flight_id": "string", "aircraft_id": "string"},
-                        float_precision="round_trip")
+    data = (read_exact_csv(path, dtype={"flight_id": "string", "aircraft_id": "string"})
             if Path(path).suffix.lower() != ".parquet" else load_table(path))
     data, frame = _normalize_frame(data)
     required = {"flight_id", "time_s", "x_m", "y_m", "z_m"}
