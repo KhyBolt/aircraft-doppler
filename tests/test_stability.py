@@ -10,10 +10,10 @@ from aircraft_doppler.corroboration import split_trace
 from aircraft_doppler.matching import Profile
 from aircraft_doppler.physics import Track, forward_curve
 from aircraft_doppler.search import Event
-from aircraft_doppler.stability import fit_pair, check_stability
+from aircraft_doppler.stability import check_stability, fit_pair, survey_modes
 
 
-def scene(clocks, slopes=(0., 0.)):
+def scene(clocks, slopes=(0., 0.), translation=None):
     tracks = []
     events = []
     observer = (500., -500., 0.)
@@ -25,6 +25,8 @@ def scene(clocks, slopes=(0., 0.)):
             xyz = xyz[:, [1, 0, 2]] * [-1., 1., 1.]
         track = Track(f"flight-{i}", u+mid, xyz)
         tracks.append(track)
+        if translation is not None:
+            tracks.append(Track(f"other-{i}", u+mid, xyz+translation))
         curve = forward_curve(track, observer)
         t = np.arange(-30., 30.1, .25)+mid
         emission = np.interp(t+clock, curve.arrival_s, curve.emission_s)
@@ -39,6 +41,39 @@ def scene(clocks, slopes=(0., 0.)):
 
 
 class StabilityTests(unittest.TestCase):
+    def test_between_cell_competitor_gets_the_same_continuous_fit(self):
+        offset = np.array([630., 415., 0.])
+        profile, held, lattice, table = scene((2., 2.), translation=offset)
+        centers, modes = survey_modes(profile, table, 2000)
+        expected = np.array([500., -500.])+offset[:2]
+        other = min((m for m in modes if m.identity == "other-0|other-1"), key=lambda m: m.loss)
+        assert_allclose(other.xy, expected, atol=.01)
+        self.assertLess(other.loss, 1.e-9)
+        self.assertIn((1125, -75, 0), centers)
+        winner = fit_pair(profile, (0, 1), table.iloc[0], 2000)
+        audit, reasons = check_stability(profile, (0, 1), winner, table, held, lattice, 2000, modes)
+        self.assertFalse(audit["consistent"])
+        self.assertTrue(any("Another flight pair" in message for message in reasons))
+
+    def test_discontinuous_audio_rejected_when_the_best_local_fit_hides_a_cut(self):
+        from benchmarks.field_trials import trial
+
+        # An alternative below the first three survey starts predicts both
+        # passes better with independent clocks and moves the fix over 1 km.
+        row = trial((331, "clock"))
+        self.assertEqual(row["ridges"], 2)
+        self.assertEqual(row["status"], "abstained")
+        self.assertFalse(row["released"])
+        self.assertIsNone(row["distance_m"])
+
+    def test_duplicate_paths_between_survey_points_cannot_identify_a_pair(self):
+        from benchmarks.field_trials import trial
+
+        row = trial((303, "ambiguous"))
+        self.assertEqual(row["ridges"], 2)
+        self.assertEqual(row["status"], "abstained")
+        self.assertFalse(row["released"])
+
     def test_shared_clock_survives_more_permissive_models(self):
         profile, held, lattice, table = scene((2.2, 2.2))
         indices = (0, 1)

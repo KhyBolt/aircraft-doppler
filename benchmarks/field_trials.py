@@ -8,10 +8,12 @@ import argparse
 from concurrent.futures import ProcessPoolExecutor
 import csv
 from datetime import datetime
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
+import pandas as pd
 from scipy.io import wavfile
 from scipy.signal import lfilter
 
@@ -166,27 +168,72 @@ def trial(key):
     return row
 
 
+def wide_trial(scene):
+    """Exercise the geographic recording pipeline with the fixed long recordings."""
+    from aircraft_doppler.wide_fixture import make_scene
+
+    with TemporaryDirectory() as folder:
+        root = Path(folder)
+        inputs = root/"case"
+        make_scene(inputs, scene)
+        data = pd.read_csv(inputs/"tracks.csv", float_precision="round_trip")
+        xyz = data[["x_m", "y_m", "z_m"]].to_numpy()
+        data = data.drop(columns=["x_m", "y_m", "z_m"])
+        data.time_s += EPOCH
+        data[["latitude", "longitude", "altitude_ellipsoid_m"]] = _geographic(xyz)
+        flights = root/"flights.csv"
+        data.to_csv(flights, index=False)
+        result = locate_recording(inputs/"synthetic.wav", flights, START, (0., 0., 0.), root/"out")
+        truth = json.loads((inputs/"truth.json").read_text(encoding="utf-8"))
+    positive = truth["expected_outcome"] == "point"
+    released = result["status"] == "supported_under_model"
+    row = dict(scene=scene.slug, status=result["status"], ridges=result["ridges_detected"],
+               distance_m=None, right_pair=None, passed=not positive and result["status"] == "abstained")
+    if released and positive:
+        correct = "|".join(result["estimated_pair"]) == truth["correct_flight_pair"]
+        reference = truth["stationary_virtual_receiver_xyz_m"]
+        distance = float(np.linalg.norm(np.subtract(result["estimated_enu_m"], reference)))
+        row.update(distance_m=distance, right_pair=correct, passed=distance <= 150 and correct)
+    return row
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", required=True, type=Path, help="New CSV file for all 240 outcomes")
+    parser.add_argument("--output", required=True, type=Path, help="New CSV file for all outcomes")
     parser.add_argument("--jobs", type=int, default=1, choices=range(1, 17), metavar="1..16")
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--seeds", nargs=2, metavar=("START", "STOP"), type=int,
+                       help="Range of random seeds, excluding STOP (default 200 220)")
+    suite.add_argument("--wide", action="store_true", help="Use the seven fixed 27-minute cases")
     args = parser.parse_args()
+    seeds = range(*args.seeds) if args.seeds else SEEDS
+    if seeds.start < 0 or seeds.start >= seeds.stop:
+        parser.error("Choose nonnegative seeds with START < STOP")
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    keys = [(seed, kind) for kind in PASSES+CONTROLS for seed in SEEDS]
+    if args.wide:
+        from aircraft_doppler.wide_fixture import SCENES
+        keys = [scene for scene in SCENES if scene.split != "pilot"]
+    else:
+        keys = [(seed, kind) for kind in PASSES+CONTROLS for seed in seeds]
     with args.output.open("x", newline="", encoding="utf-8") as out, ProcessPoolExecutor(args.jobs) as pool:
         rows = []
-        for row in pool.map(trial, keys):
+        for row in pool.map(wide_trial if args.wide else trial, keys):
             if not rows:
                 writer = csv.DictWriter(out, fieldnames=list(row))
                 writer.writeheader()
             rows.append(row)
             writer.writerow(row)
-            if len(rows) % len(SEEDS) == 0:
-                batch = rows[-len(SEEDS):]
+            if args.wide:
+                out.flush()
+                print(row["scene"], row["status"], "pass" if row["passed"] else "fail", flush=True)
+            elif len(rows) % len(seeds) == 0:
+                batch = rows[-len(seeds):]
                 out.flush()
                 metric = "within_150m_with_pair" if row["kind"] in PASSES else "false_release"
                 print(row["kind"], len(batch), "trials,", sum(r["released"] for r in batch),
                       "estimates,", sum(r[metric] for r in batch), metric, flush=True)
+        if args.wide and not all(r["passed"] for r in rows):
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,8 @@
+scene,status,ridges,distance_m,right_pair,passed
+holdout-nw,supported_under_model,2,3.1395680922055798,True,True
+holdout-se,supported_under_model,2,2.03857237402145,True,True
+holdout-ne,supported_under_model,2,11.984423782336549,True,True
+holdout-sw,supported_under_model,2,10.34597178972427,True,True
+ambiguous,abstained,2,,,True
+wrong-tracks,abstained,2,,,True
+no-flyovers,abstained,0,,,True

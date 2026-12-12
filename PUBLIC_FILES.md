@@ -51,8 +51,12 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - evidence/detected_events.json
 - evidence/eclipse-505/registered-grid-500m.csv
 - evidence/eclipse-505/summary.json
+- evidence/field-expanded-v2.csv
+- evidence/field-expanded-v3.csv
 - evidence/field-original.csv
 - evidence/field-v2.csv
+- evidence/field-v3.csv
+- evidence/field-wide-v3.csv
 - evidence/grid_25m.csv
 - evidence/grid_500m.csv
 - evidence/scorecard.csv

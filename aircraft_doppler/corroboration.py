@@ -72,6 +72,16 @@ def local_jitter_hz(block, bin_spacing, *, window_s=None):
     return max(float(bin_spacing*BIN_FLOOR_FRACTION),float(jitter))
 
 
+def training_jitter_hz(times, residuals, window_s):
+    """Robust short-term scatter from measured training peaks one Hann window apart."""
+    lag = np.searchsorted(times, times+window_s-1.e-7).clip(max=len(times)-1)
+    valid = np.abs(times[lag]-times-window_s) < 1.e-7
+    diff = (residuals[lag]-residuals)[valid]
+    if len(diff) < 3:
+        return 0.
+    return float(1.4826*np.median(abs(diff-np.median(diff)))/np.sqrt(2))
+
+
 def check_locked_hypothesis(winner, tracks, train, held, sound_speed, bin_spacing, *,
                             atmosphere=None, window_s=None, max_rmse_hz=None):
     """Never refit the clock/location/frequencies against withheld samples."""
@@ -91,6 +101,7 @@ def check_locked_hypothesis(winner, tracks, train, held, sound_speed, bin_spacin
             continue
         curve = forward_curve(table[track_id],pos,sound_speed,step_s=.25,atmosphere=atmosphere)
         f0 = float(winner[f"event_{i}_source_hz"])
+        scale = None
         if window_s is not None:
             # A smooth pitch can be resolved much more accurately than a bin.
             # Veto a physical match that is substantially worse than a simple
@@ -100,6 +111,11 @@ def check_locked_hypothesis(winner, tracks, train, held, sound_speed, bin_spacin
             reference = fit_ideal_trace(t, hz, (80., 2000., np.median(hz), np.median(t)), sound_speed)
             predicted = f0*np.interp(t+clock, curve.arrival_s, curve.ratio)
             fit_error = float(np.sqrt(np.mean((hz-predicted)**2)))
+            # Fix one tolerance per pass before predicting any held block.
+            # A short burst inside that block cannot raise its own threshold.
+            scatter = training_jitter_hz(t, hz-predicted, window_s)
+            scale = max(bin_spacing*BIN_FLOOR_FRACTION, scatter)
+            details["training_jitter_hz"] = scatter
             # Allow twice the free fit's RMS error, plus a separate sub-bin
             # resolution floor in quadrature. This is a model check, not a CI.
             limit = float(np.hypot(bin_spacing*BIN_FLOOR_FRACTION,
@@ -118,14 +134,14 @@ def check_locked_hypothesis(winner, tracks, train, held, sound_speed, bin_spacin
                 ratio = np.interp(ts,curve.arrival_s,curve.ratio)
                 delta = block[:,1]-f0*ratio
                 errors.extend(delta)
-                scale = local_jitter_hz(block, bin_spacing, window_s=window_s)
+                noise = scale if scale is not None else local_jitter_hz(block, bin_spacing)
                 residual = float(np.median(abs(delta)))
-                passes = residual/scale <= MAX_NOISE_MULTIPLIER
+                passes = residual/noise <= MAX_NOISE_MULTIPLIER
                 if max_rmse_hz is not None:
                     passes &= residual <= max_rmse_hz
-                row.update({"median_absolute_error_hz":residual,"local_jitter_floor_hz":scale,
+                row.update({"median_absolute_error_hz":residual,"local_jitter_floor_hz":noise,
                             "signed_median_error_hz":float(np.median(delta)),
-                            "error_to_jitter":residual/scale,"passes":bool(passes)})
+                            "error_to_jitter":residual/noise,"passes":bool(passes)})
             details["blocks"].append(row)
         fraction = sum(row["passes"] for row in details["blocks"])/len(blocks)
         details["passing_fraction"] = fraction

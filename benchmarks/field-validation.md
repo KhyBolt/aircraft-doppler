@@ -2,7 +2,43 @@
 
 A location counts only if the normal `locate` command returns `supported_under_model`. We score the published point after inference. A withheld fit, a partial search and a missing flight never count as hits. All distances below are horizontal.
 
-## Recording tests
+## Current search
+
+The `field-wide-v3` search returned five locations on 17 pairs of phone recordings with weather enabled. **Twelve pairs still produced no location.** For those five estimates the errors were 54, 58, 67, 101 and 164 m. Both selected paths in each pair had observations within 100 m of the publisher's independently supplied tracks. That check does not prove identity.
+
+| Previously evaluated recordings | Default | With weather |
+| --- | ---: | ---: |
+| 17 phone pairs | 3 within 1 km | 5 within 1 km |
+| 16 outdoor stations | 0 within 1 km | 1 within 1 km |
+| Audio swapped among 13 stations | 0 locations | 0 locations |
+| Start time moved two hours later at those 13 stations | 0 locations | 0 locations |
+
+There were no other estimates or timeouts in these runs. Phone pairs with default settings had errors of 110, 162 and 306 m. The one successful outdoor search used about 32 seconds and finished 352 m from the published point. The two previously timed-out stations, 115 and 432, both finished within 57 seconds. Runs used four workers and saved flight data. Elapsed time depends on the computer and excludes downloading the data.
+
+The recording groups and reference positions are described below. These are repeat measurements on known examples. The extra phone results both came from development dates. We reran the regional lookup to check the new treatment of heights reported in 100 ft steps.
+
+### Waveform checks
+
+Across the first 20 seeds and 50 additional seeds, the current search found two traces in 419 of 420 recordings with two flyovers. It returned 215 locations. All 215 identified the right pair, 211 were within 150 m and the largest error was 219 m. The median was 20 m among the returned locations. **All 70 recordings with sustained changes in engine pitch went unanswered.**
+
+| Search | Correct flights within 150 m | Returned locations on negative controls |
+| --- | ---: | ---: |
+| [First field revision](https://github.com/KhyBolt/aircraft-doppler/tree/5058c89) | 216/420 | 1/420 |
+| Current revision | 211/420 | 0/420 |
+
+The first revision accepted a recording with a 31-second cut and missed by 1.33 km. A broader check for inconsistent timing caught it. Checking alternatives also cost some correct answers. We used these cases to develop the checks. This table is a regression test and cannot predict the error rate in new recordings.
+
+Reproduce the [first 240](../evidence/field-v3.csv), [additional 600](../evidence/field-expanded-v3.csv) and [seven longer cases](../evidence/field-wide-v3.csv) from a clean checkout. The [earlier revision's additional cases](../evidence/field-expanded-v2.csv) use the same generated inputs.
+
+```sh
+python -m benchmarks.field_trials --jobs 4 --output runs/first.csv
+python -m benchmarks.field_trials --jobs 4 --seeds 300 350 --output runs/additional.csv
+python -m benchmarks.field_trials --jobs 2 --wide --output runs/long.csv
+```
+
+The long test maps the seven existing 27-minute scenes to WGS84 and uses the same `locate_recording` path as uploaded files. All four positions were within 12 m with the right flight pair. All three controls returned no position. The historical `benchmark-wide --profile guarded` command exercises a different search. It passed six of seven here, withholding the northwest case both before and after the changes.
+
+## Recording tests for the first field revision
 
 These compare [the original search](https://github.com/KhyBolt/aircraft-doppler/tree/b3be97b) and the first frozen `field-wide-v2` search. The third column of results adds hourly wind and temperature to that same search. Each cell gives the number of locations returned within 1 km, followed by errors for those locations. No other locations were returned in these groups.
 
@@ -43,9 +79,9 @@ Use [AircraftWitness’s public fresh-study rows](https://github.com/nyu-kr/airc
 
 Station 505 in Dayton was a separate, known example. With the [April 7 recording](eclipse-505-protocol.md), a 20 km square centered on 39.73, −84.20, a height of 190 m, ±300 seconds, automatic flight history and weather, the first 30 minutes gave an estimate about 19 m from the published point. The archive contributed 214 segments. This case was used during development.
 
-## Reproducible waveform tests
+## Waveform tests for the first field revision
 
-Run from the repository root after installation. This needs no network or audio downloads.
+To replay the older results use [revision 5058c89](https://github.com/KhyBolt/aircraft-doppler/tree/5058c89). This needs no network or audio downloads after installation.
 
 ```sh
 python -m benchmarks.field_trials --jobs 4 --output runs/trials.csv
@@ -75,8 +111,8 @@ Per-trial results are available for the [original](../evidence/field-original.cs
 
 1. Track falling tones and related overtones against the surrounding sound. A long recording is analyzed in overlapping windows. The system considers up to four distinct passes.
 2. Estimate flight motion from positions, heights and consistent velocity reports. Account for sound travel time. A weather file supplies a height-dependent approximation to the mean temperature and wind along the path.
-3. Compare pairs of distinct planes at one recorder position and shared clock offset. Evaluate the clock every eighth of a second where both tracks cover the traces. Sample the area first at 500 m and refine competing regions at 100 m and 25 m. The search does not test every point in the square.
-4. Fit on part of each pitch trace and predict separate four-second blocks left out of the fit. The initial audio detector has seen the whole waveform, so these checks test the physical fit, not independent audio discovery.
+3. Compare distinct planes at one recorder position and clock offset. Test clock offsets every eighth of a second where both tracks cover the observations. Survey the area every 500 m, fit competing positions continuously and check nearby points at 25 m spacing. The search samples only part of the square.
+4. Fit on part of each pitch trace. Set the tolerance from the short-term scatter of those training samples, then predict separate four-second blocks left out of the fit. The initial audio detector has seen the whole waveform, so these checks measure how well the physical fit predicts those blocks.
 5. Reject a result when competing flights or locations score similarly, the fit is incomplete or touches the search boundary, the pitch residuals stay too large, or alternate timing, source pitch or sound-speed assumptions undermine the match.
 
 A search grid interval is not an error radius. A strong fit can still be wrong when the clock jumps, a track is missing, the microphone moves or the assumed height is wrong. The examples do not establish a general ability to locate an arbitrary audio file.

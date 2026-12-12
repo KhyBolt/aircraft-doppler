@@ -8,9 +8,25 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.optimize import least_squares
 
-from .matching import (LOCAL_STEP_S, MAX_SPAN_M, NEAR_BEST_MSE_HZ2, SOUND_MPS, STAGES,
-                       TRACE_RMSE_LIMIT_HZ, _clock_losses, _deadline_check)
+from .corroboration import training_jitter_hz
+from .matching import (LOCAL_STEP_S, MAX_SPAN_M, NEAR_BEST_MSE_HZ2, PAIR_MSE_GAP_HZ2,
+                       SOUND_MPS, STAGES, TRACE_RMSE_LIMIT_HZ, _clock_losses, _deadline_check)
 from .physics import received_samples
+
+STARTS_PER_ASSIGNMENT = 3
+SPLIT_CLOCK_STARTS = 6
+SPLIT_LOSS_RATIO = .8
+
+
+def _separated(starts, limit):
+    """Keep the best start in each distinct part of the search area."""
+    selected = []
+    for seed in starts:
+        if all(np.hypot(seed[0]-x, seed[1]-y) > MAX_SPAN_M for x, y in selected):
+            selected.append(seed[:2])
+            yield seed
+            if len(selected) == limit:
+                break
 
 
 @dataclass
@@ -109,12 +125,12 @@ class _Pair:
         c = float(SOUND_MPS+solved.x[-1]) if sound_speed else SOUND_MPS
         return _Fit(solved.x[:2], clocks, sources, [float(e @ e) for e in errors], float(solved.cost), c)
 
-    def split_seed(self, positions):
-        """Find a starting position with independent clocks on the two flights."""
+    def split_seeds(self, positions):
+        """Find separate geographic minima with independent clocks on the two flights."""
         pr = self.profile
         half = pr.clock_half*2
         clocks = np.arange(-half, half+LOCAL_STEP_S/2, LOCAL_STEP_S)+pr.clock_center
-        best, seed = np.inf, None
+        starts = []
         for x, y, _ in positions:
             score, times = 0., []
             for i, _, curve in self._curves((x, y)):
@@ -129,12 +145,11 @@ class _Pair:
                 losses = _clock_losses(curve, pr.traces[i], pr.bands[i], valid, pr.kernels[i])
                 k = losses.argmin()
                 score += losses[k]
-                if score >= best:
-                    break
                 times.append(valid[k])
             else:
-                best, seed = score, np.array([x, y, *times])
-        return seed
+                starts.append((score, np.array([x, y, *times])))
+        starts.sort(key=lambda item: item[0])
+        return _separated((s for _, s in starts), SPLIT_CLOCK_STARTS)
 
     def held_loss(self, fit, held):
         errors = []
@@ -159,12 +174,8 @@ class _Pair:
             pooled = hz-fit.sources[k]*np.interp(times+fit.clocks[k], *curve)
             t = train[:, 0]
             err = pooled[:len(t)]
-            lag = np.searchsorted(t, t+1.-1.e-7).clip(max=len(t)-1)
-            diff = (err[lag]-err)[np.abs(t[lag]-t-1.) < 1.e-7]
-            sigma = 0.
-            if len(diff) >= 3:
-                sigma = 1.4826*np.median(abs(diff-np.median(diff)))/np.sqrt(2)
-            limit = max(1/16, 2*float(sigma))
+            sigma = training_jitter_hz(t, err, 1.)
+            limit = max(1/16, 2*sigma)
             reports.append({"median_absolute_error_hz": float(np.median(abs(pooled))),
                             "training_jitter_hz": float(sigma), "limit_hz": limit})
         return reports
@@ -172,6 +183,45 @@ class _Pair:
 
 def _seed(row):
     return row[["x_m", "y_m", "clock_offset_s"]].to_numpy(float)
+
+
+@dataclass
+class _Mode:
+    indices: tuple[int, ...]
+    identity: str
+    xy: np.ndarray
+    loss: float
+
+
+def survey_modes(profile, survey, edge):
+    """Fit every plausible assignment continuously before comparing lattice scores.
+
+    A different flight pair can fit between samples even when the first
+    pair lands exactly on a grid point. Keep separate starts for mirrored
+    paths. A failed fit still gets its measured grid neighborhood checked.
+    """
+    margin = STAGES[0][3]
+    viable = survey[survey.loss_hz2 <= survey.iloc[0].loss_hz2+margin]
+    modes = []
+    for key, rows in viable.groupby(profile.pair_columns, sort=False):
+        identity = key[0]
+        indices = tuple(map(int, key[1].split(","))) if len(key) == 2 else profile.event_groups[0]
+        pair = _Pair(profile, indices, identity)
+        starts = rows[["x_m", "y_m", "clock_offset_s", "loss_hz2"]].to_numpy()
+        for start in _separated(starts, STARTS_PER_ASSIGNMENT):
+            fit = pair.solve(start[:3], edge)
+            xy, loss = start[:2], start[3]
+            if fit is not None:
+                refined_loss = float(np.mean(fit.losses))
+                if refined_loss < loss:
+                    xy, loss = fit.xy, refined_loss
+            modes.append(_Mode(indices, identity, xy, loss))
+    best = min(mode.loss for mode in modes)
+    cutoff = max(TRACE_RMSE_LIMIT_HZ**2, best+STAGES[-1][3])
+    step = STAGES[-1][0]
+    centers = {(round(m.xy[0]/step)*step, round(m.xy[1]/step)*step, 0)
+               for m in modes if m.loss <= cutoff}
+    return sorted(centers), modes
 
 
 def fit_pair(profile, indices, winner, edge):
@@ -188,13 +238,25 @@ def fit_pair(profile, indices, winner, edge):
     return refined
 
 
-def check_stability(profile, indices, winner, same_audio, held, positions, edge):
+def check_stability(profile, indices, winner, same_audio, held, positions, edge, modes=()):
     """Test whether a stronger, contradictory explanation exists for these very passes."""
     pair = _Pair(profile, indices, winner.flight_pair)
     origin = _seed(winner)
     audit, reasons = {}, []
     fixed = _Fit(origin[:2], np.repeat(origin[2], 2),
                  [winner.event_1_source_hz, winner.event_2_source_hz], [], winner.loss_hz2)
+    # Compare unrounded positions too. Rounding a competing minimum to the
+    # nearest fine cell can increase its loss beyond the whole tie margin.
+    rivals = [m.loss for m in modes if m.indices == indices and m.identity != winner.flight_pair]
+    if rivals:
+        gap = float(min(rivals)-winner.loss_hz2)
+        audit["survey_alternative_mse_gap_hz2"] = gap
+        if gap <= PAIR_MSE_GAP_HZ2:
+            reasons.append("Another flight pair explains the same audio between grid points")
+    if any(m.indices == indices and m.identity == winner.flight_pair
+           and m.loss <= winner.loss_hz2+NEAR_BEST_MSE_HZ2
+           and np.linalg.norm(m.xy-origin[:2]) > MAX_SPAN_M for m in modes):
+        reasons.append("The same flights also fit at a distant location between grid points")
     # An alternative on the opposite side of a flight path may fall between
     # grainy survey points. Try the best *distant* sample with the same tracks
     # and the original shared clock constraint, even outside the fine grid.
@@ -213,20 +275,33 @@ def check_stability(profile, indices, winner, same_audio, held, positions, edge)
             reasons.append("The alternative location check did not converge")
     # A cut or incorrect interval can masquerade as an observer displacement.
     # Fit the two clocks on training frames, then predict the untouched frames.
-    seed = pair.split_seed(positions)
-    split = pair.solve(seed, edge, "separate_clocks") if seed is not None else None
-    if split is None:
+    fits = [pair.solve(seed, edge, "separate_clocks") for seed in pair.split_seeds(positions)]
+    converged = [fit for fit in fits if fit is not None]
+    if not converged or fits[0] is None:
         reasons.append("The separate clock check did not converge")
     else:
-        shift = float(np.linalg.norm(split.xy-fixed.xy))
+        # Keep the original best survey start as the primary test. Select
+        # one further distant challenge using training data only. With
+        # multiple starts require a material gain on held audio as well.
+        distant = [fit for fit in converged if np.linalg.norm(fit.xy-fixed.xy) > MAX_SPAN_M]
         original_held = pair.held_loss(fixed, held)
+        split = fits[0]
+        primary_failed = (
+            np.linalg.norm(split.xy-fixed.xy) > MAX_SPAN_M and split.cost < SPLIT_LOSS_RATIO*fixed.cost
+            and pair.held_loss(split, held) < original_held)
+        if not primary_failed and distant:
+            split = min(distant, key=lambda fit: fit.cost)
+        shift = float(np.linalg.norm(split.xy-fixed.xy))
         separate_held = pair.held_loss(split, held)
         audit["separate_clocks"] = {
+            "starts": len(fits), "converged": len(converged), "distant": len(distant),
+            "primary_failed": bool(primary_failed),
             "difference_s": float(abs(split.clocks[0]-split.clocks[1])), "position_shift_m": shift,
             "training_mse_hz2": split.cost, "heldout_mse_hz2": separate_held,
             "shared_clock_heldout_mse_hz2": original_held,
         }
-        if shift > MAX_SPAN_M and split.cost < .8*fixed.cost and separate_held < original_held:
+        if primary_failed or (shift > MAX_SPAN_M and split.cost < SPLIT_LOSS_RATIO*fixed.cost
+                              and separate_held < SPLIT_LOSS_RATIO*original_held):
             reasons.append("Separate clocks predict the audio better at a distant position. Check for cuts or timing errors")
 
     # Do the same aircraft still win after accounting for a modest engine

@@ -37,6 +37,25 @@ class GuardedCorroborationTests(unittest.TestCase):
         self.assertGreater(local_jitter_hz(block, 1., window_s=1.), .4)
         self.assertEqual(local_jitter_hz(block[:6], 1., window_s=1.), .125)
 
+    def test_verification_noise_cannot_set_its_own_tolerance(self):
+        t = np.arange(-60., 61., 2.)
+        track = Track("a", t, np.column_stack((85*t, 1600.+0*t, 1100.+0*t)))
+        curve = forward_curve(track, (0., 0., 0.))
+        frames = np.arange(-35., 40., .25)
+        pitch = 120.*np.interp(frames, curve.arrival_s, curve.ratio)
+        training, blocks = split_trace(np.column_stack((frames, pitch)), field=True)
+        win = pd.Series(dict(x_m=0., y_m=0., z_m=0., flight_pair="a", clock_offset_s=0.,
+                             event_1_source_hz=120.))
+        rng = np.random.default_rng(29)
+        for block in blocks:
+            block[:, 1] += rng.choice([-.6, .6], size=len(block))
+        report, reasons = check_locked_hypothesis(
+            win, [track], [training], [blocks], 343., 1., window_s=1., max_rmse_hz=.85)
+        self.assertTrue(any("locked predictions" in msg for msg in reasons))
+        self.assertEqual(report[0]["passing_fraction"], 0.)
+        for row in report[0]["blocks"]:
+            self.assertAlmostEqual(row["local_jitter_floor_hz"], .125)
+
     def test_clean_tone_rejects_systematic_bias_even_inside_noise_floor(self):
         t = np.arange(-60., 61., 2.)
         tr = Track("a", t, np.column_stack((85*t, 1600.+0*t, 1100.+0*t)))

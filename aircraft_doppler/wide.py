@@ -19,7 +19,8 @@ from .matching import (
     STAGES, TRACE_RMSE_LIMIT_HZ, BudgetExceeded, Profile, _deadline_check, _score_batch,
 )
 from .search import _time_offsets
-from .stability import check_stability, fit_pair
+from .stability import (SPLIT_CLOCK_STARTS, SPLIT_LOSS_RATIO, STARTS_PER_ASSIGNMENT,
+                        check_stability, fit_pair, survey_modes)
 
 PROFILE = "synthetic-wide-v2"
 EDGE_M = 5000
@@ -215,10 +216,15 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
               "inputs_sha256":{k:_sha256(v) for k,v in paths.items()}}
     field = field_detection or second_audio_path is not None
     if field:
-        report.update(profile="field-wide-v2", settings={
+        report.update(profile="field-wide-v3", settings={
             **{k: v for k, v in settings.items() if not k.startswith("clock_local_")},
             "clock_global_step_s": LOCAL_STEP_S,
             "clock_global_offsets": round(2 * clock_half_s / LOCAL_STEP_S) + 1,
+            "point_refinements": [{"spacing_m": STAGES[-1][0], "half_width_m": STAGES[-1][0],
+                                   "continuous_starts_per_assignment": STARTS_PER_ASSIGNMENT,
+                                   "survey_margin_hz2": STAGES[0][3], "refine_margin_hz2": STAGES[-1][3]}],
+            "split_clock_starts": SPLIT_CLOCK_STARTS,
+            "split_loss_ratio": SPLIT_LOSS_RATIO,
             "stft": FIELD_STFT,
             "single_tone_band_hz": SINGLE_BAND_HZ,
             "harmonic_base_band_hz": HARMONIC_BAND_HZ,
@@ -288,7 +294,8 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
         report["corroboration_settings"] = {**HOLD_SETTINGS,"require_full_track_coverage_and_disjoint_windows":True}
         if field:
             report["corroboration_settings"].update(
-                jitter_min_sample_spacing_s=FIELD_STFT["window_s"], native_frequency_spacing_hz=hz_bin,
+                jitter_source="training_residual_differences", jitter_min_sample_spacing_s=FIELD_STFT["window_s"],
+                native_frequency_spacing_hz=hz_bin,
                 short_pass_split={"below_s": 48., "center_quantiles": [1/6, .5, 5/6],
                                   "block_s": 4., "guard_s": 1., "min_center_spacing_s": 8.},
                 max_audio_only_rmse_ratio=MAX_SHAPE_RMSE_RATIO,
@@ -343,16 +350,22 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
             report["abstention_reasons"] = ["No pair of distinct tracks covers both ridges at a common clock offset"
                                             if len(events) >= 2 else "No track covers the detected ridge"]
             return finish()
-        for k,(step,radius,limit,pair_margin) in enumerate(STAGES):
-            previous_step = SURVEY_M if k == 0 else STAGES[k-1][0]
-            reference = set(q for stage in stage_points for q in stage if all(v%previous_step==0 for v in q))
-            centers = _modes(table,reference,previous_step,limit,radius,pair_margin,edge_m=edge_m)
+        modes = []
+        stages = STAGES[-1:] if field else STAGES
+        for k,(step,radius,limit,pair_margin) in enumerate(stages):
+            if field:
+                centers, modes = survey_modes(scorer, table, edge_m)
+                radius = step
+            else:
+                previous_step = SURVEY_M if k == 0 else stages[k-1][0]
+                reference = set(q for stage in stage_points for q in stage if all(v%previous_step==0 for v in q))
+                centers = _modes(table,reference,previous_step,limit,radius,pair_margin,edge_m=edge_m)
             points = _refine(centers,step,radius,edge_m=edge_m)
             stage = _score_stage(scorer, points, output, step, pool)
             stage_points.append(points)
             all_points = sorted(set(q for group in stage_points for q in group))
             table = scorer.table(all_points)
-            if field and len(events) >= 2 and k == len(STAGES)-1:
+            if field and len(events) >= 2:
                 refined, table = _field_halo(scorer, table, points, edge_m)
                 if len(refined) > len(points):
                     stage_points[-1] = points = refined
@@ -446,7 +459,7 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
         if field and not reasons:
             try:
                 report["stability"], conflicts = check_stability(
-                    scorer, selected, win, same_audio, [held_blocks[i] for i in selected], candidates, edge_m)
+                    scorer, selected, win, same_audio, [held_blocks[i] for i in selected], candidates, edge_m, modes)
                 reasons.extend(conflicts)
                 _deadline_check(deadline)
             except BudgetExceeded as error:

@@ -241,7 +241,24 @@ def _velocity(motion):
     return speed*math.sin(angle), speed*math.cos(angle), fpm*.3048/60
 
 
-def _steady_interval(first, second) -> bool:
+def _height_resolution(previous, height):
+    """Recognize a local staircase in reported geometric heights.
+
+    Some tracks repeatedly jump in 100 ft increments. Rounding both ends
+    of a displacement can change it by one full step. Require two such
+    changes in the four preceding reports and the same grid at the far end.
+    """
+    if len(previous) != 4:
+        return 0.
+    step = 100*.3048
+    levels = [(h-height)/step for h in previous]
+    if any(abs(h-round(h)) > 1.e-6 for h in levels):
+        return 0.
+    changes = sum(abs(round(a)-round(b)) == 1 for a, b in zip(levels, levels[1:]))
+    return step if changes >= 2 else 0.
+
+
+def _steady_interval(first, second, heights=()) -> bool:
     """Require both independent velocity reports to agree with displacement."""
     t1, lat1, lon1, h1, motion1 = first
     t2, lat2, lon2, h2, motion2 = second
@@ -257,7 +274,8 @@ def _steady_interval(first, second) -> bool:
     east = _EARTH_RADIUS_M*math.radians(lon_delta)*math.cos(math.radians((lat1+lat2)/2))
     north = _EARTH_RADIUS_M*math.radians(lat2-lat1)
     predicted = tuple((a+b)*dt/2 for a, b in zip(v1, v2))
-    return math.dist((east, north, h2-h1), predicted) <= 20
+    vertical = max(0., abs(h2-h1-predicted[2])-_height_resolution(heights, h2))
+    return math.hypot(east-predicted[0], north-predicted[1], vertical) <= 20
 
 
 MOTION_COLUMNS = ("ground_speed_kt", "track_deg", "vertical_rate_fpm")
@@ -288,7 +306,7 @@ def checked_gap_limit(group, max_gap_s: float) -> float:
         t, lat, lon, height, *motion = values[i]
         return round(t * 1000), lat, lon, height, motion
 
-    if not all(_steady_interval(point(i), point(i+1)) for i in gaps):
+    if not all(_steady_interval(point(i), point(i+1), values[max(0, i-3):i+1, 3]) for i in gaps):
         raise ValueError("Flight data gap lacks consistent speed, course and vertical rate. Split this track.")
     return _MAX_CHECKED_GAP_S
 
@@ -323,8 +341,10 @@ def _make_tracks(grouped, audit, deadline, *, save_csv=None):
                 gap = stamp - previous[0]
                 if gap < 1000 * _MIN_SAMPLE_SPACING_S:
                     continue
-                if gap > 1000 * _MAX_GAP_S and (incomplete or not _steady_interval(previous, point)):
-                    legs.append([])
+                if gap > 1000 * _MAX_GAP_S:
+                    heights = [row[3] for row in legs[-1][-4:]]
+                    if incomplete or not _steady_interval(previous, point, heights):
+                        legs.append([])
             legs[-1].append(point)
             incomplete = False
         for index, samples in enumerate(legs, 1):

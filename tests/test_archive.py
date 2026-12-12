@@ -116,6 +116,30 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(audit["non_subsonic_segments"], 1)
         self.assertEqual(audit["short_segments"], 1)
 
+    def test_sparse_height_steps_need_repeated_evidence_online_and_on_replay(self):
+        for previous, current, accepted in [
+            ([3850, 3950, 3950, 4050], 3950, True),
+            ([3850, 3950, 3950, 4050], 3850, False),  # Two steps of disagreement
+            ([3850, 3950, 3950, 4050], 3925, False),  # Different height grid
+            ([3950, 3950, 3950, 4050], 3950, False),  # Only one prior change
+            ([3850, 3950, 3975, 4050], 3950, False),
+        ]:
+            stamps = [0, 8, 16, 24, 41, 49, 57, 65]
+            heights = previous + [current]*4
+            rows = [sample(t, lon=140*1852/3600*t/111319.49, altitude=h, motion=(140., 90., 0.))
+                    for t, h in zip(stamps, heights, strict=True)]
+            with (self.subTest(heights=heights), tempfile.TemporaryDirectory() as folder,
+                  patch.object(archive, "_fetch", return_value=rows)):
+                path = Path(folder)/"regional.csv"
+                tracks, audit = archive.fetch_regional_tracks(CENTER, 10, UTC, UTC+180, save_csv=path)
+                self.assertEqual(len(tracks), 1 if accepted else 2)
+                self.assertEqual(audit["motion_checked_intervals"], int(accepted))
+                replay = load_tracks(path)
+                self.assertEqual(len(replay), len(tracks))
+                for original, replayed in zip(tracks, replay, strict=True):
+                    np.testing.assert_array_equal(original.t, replayed.t)
+                    np.testing.assert_allclose(original.xyz, replayed.xyz, atol=1.e-7)
+
     def test_sparse_samples_require_matching_velocity_at_both_endpoints(self):
         east = (140., 90., 0.)
 
