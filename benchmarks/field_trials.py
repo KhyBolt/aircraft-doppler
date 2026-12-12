@@ -26,6 +26,8 @@ RATE = 2000
 SECONDS = 250
 PASSES = ("tone", "overtone", "street", "wind", "drift", "traffic")
 CONTROLS = ("ambiguous", "missing", "clock", "single", "motor", "empty")
+VARIABLE_PASSES = ("ramp", "mild", "rampwind", "accelerate", "noisy")
+VARIABLE_CONTROLS = ("lost", "splice", "broken", "decoys")
 SEEDS = range(200, 220)
 
 
@@ -43,11 +45,29 @@ def _geographic(points):
     return np.column_stack((np.rad2deg(lat), np.rad2deg(lon), h))
 
 
-def _pass_audio(kind, index, hz, emission):
+def _source(seed, scenario):
+    """Return the acoustic environment, engine drift and second-pass time change."""
+    if scenario not in VARIABLE_PASSES+VARIABLE_CONTROLS:
+        slope = .035 if scenario == "drift" else .002
+        return scenario, (slope, -slope), 31. if scenario == "clock" else 0.
+    kind = {"lost": "missing", "decoys": "missing", "broken": "clock", "splice": "clock",
+            "rampwind": "wind", "noisy": "traffic"}.get(scenario, "drift")
+    rng = np.random.default_rng(7979+seed)
+    slopes = rng.uniform(-.055, .055, 2)
+    if scenario == "ramp":
+        slopes = np.sign(slopes)*rng.uniform(.015, .055, 2)
+    if scenario == "mild":
+        slopes[1] = 0.
+    if scenario in ("broken", "decoys"):
+        slopes *= .05
+    gap = rng.choice([-1, 1])*rng.uniform(8., 41.) if kind == "clock" else 0.
+    return kind, slopes, gap
+
+
+def _pass_audio(kind, hz, emission, slope, harmonics, modulation):
     envelope = np.exp(-(emission/38)**8)
-    slope = (.035 if kind == "drift" else .002)*(-1 if index == 1 else 1)
-    phase = 2*np.pi*(hz*emission+.5*slope*emission**2)
-    if kind in ("overtone", "traffic") or (kind == "wind" and index == 1):
+    phase = 2*np.pi*(hz*emission+.5*slope*emission**2+modulation)
+    if harmonics:
         mix = .5+.5*np.tanh(emission/5)
         sound = .044*np.sin(3*phase+.4)+.055*((1-mix)*np.cos(2*phase)+mix*np.sin(4*phase))
     else:
@@ -88,7 +108,10 @@ def _substitute(seed, track):
     track[:, 0] += rng.uniform(-6., 6.)
 
 
-def render(seed, kind):
+def render(seed, scenario):
+    kind, slopes, gap = _source(seed, scenario)
+    variable = scenario in VARIABLE_PASSES+VARIABLE_CONTROLS
+    count = 10 if variable else 6
     rng = np.random.default_rng(seed)
     observer = np.r_[rng.uniform(-700, 700, 2), 0.]
     clock = rng.uniform(-12, 12)
@@ -102,12 +125,12 @@ def render(seed, kind):
     c = rng.uniform(337., 349.) if weather else 343.
     wind = np.r_[rng.uniform(-6, 6, 2), 0.] if weather else np.zeros(3)
     # Independent permutation. Aircraft order conveys no information.
-    labels = iter(np.random.default_rng(seed+1000).permutation(14))
+    labels = iter(np.random.default_rng(seed+1000).permutation(2*count+2))
     expected, tracks = [], []
     for i, center in enumerate((52., 180.)):
         angle += i*rng.uniform(.7, 2.4)
         hz = rng.uniform(88, 142)
-        for j in range(6):
+        for j in range(count):
             theta = angle if j == 0 else rng.uniform(-np.pi, np.pi)
             along = np.r_[np.cos(theta), np.sin(theta), 0.]
             normal = np.r_[-along[1], along[0], 0.]
@@ -123,14 +146,17 @@ def render(seed, kind):
                 expected.append(label)
                 if kind not in ("empty", "motor") and not (i == 1 and kind == "single"):
                     active = abs(t-center) <= 61
-                    heard = t[active]+clock+(i*31 if kind == "clock" else 0)
+                    heard = t[active]+clock+i*gap
                     emission = np.arange(mid-150, mid+120, .01)
                     delta = _route(emission, mid, base, velocity, acceleration)-observer
                     b = delta @ wind
                     den = c*c-wind @ wind
                     delay = (b+np.sqrt(b*b+den*np.sum(delta*delta, axis=1)))/den
                     u = np.interp(heard, emission+delay, emission)-mid
-                    audio[active] += _pass_audio(kind, i, hz, u)
+                    harmonics = kind in ("overtone", "traffic") or (
+                        i == 1 and (kind == "wind" or (variable and seed % 2 == 1)))
+                    modulation = .65*np.sin(u/8.+seed) if scenario == "accelerate" else 0.
+                    audio[active] += _pass_audio(kind, hz, u, slopes[i], harmonics, modulation)
             stamps = center+np.arange(-72., 73., rng.integers(3, 10))
             points = _route(stamps, mid, base, velocity, acceleration)
             if kind == "missing" and not j and i == 1:
@@ -175,14 +201,14 @@ def trial(key):
     released = result["status"] == "supported_under_model"
     row = dict(seed=seed, kind=kind, ridges=result["ridges_detected"], status=result["status"],
                released=released, right_pair=None, distance_m=None, clock_error_s=None,
-               within_150m_with_pair=False, within_1km=False, false_release=kind not in PASSES and released)
+               within_150m_with_pair=False, within_1km=False, false_release=kind not in PASSES+VARIABLE_PASSES and released)
     if released:
         distance = float(np.linalg.norm(result["estimated_enu_m"]-observer))
         error = datetime.fromisoformat(result["estimated_audio_start_utc"]).timestamp()-EPOCH-clock
         correct = result["estimated_pair"] == expected
         row.update(distance_m=distance, clock_error_s=error, right_pair=correct,
-                   within_150m_with_pair=kind in PASSES and correct and distance <= 150,
-                   within_1km=kind in PASSES and distance <= 1000)
+                   within_150m_with_pair=kind in PASSES+VARIABLE_PASSES and correct and distance <= 150,
+                   within_1km=kind in PASSES+VARIABLE_PASSES and distance <= 1000)
     return row
 
 
@@ -219,15 +245,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path, help="New CSV file for all outcomes")
     parser.add_argument("--jobs", type=int, default=1, choices=range(1, 17), metavar="1..16")
-    suite = parser.add_mutually_exclusive_group()
-    suite.add_argument("--seeds", nargs=2, metavar=("START", "STOP"), type=int,
+    parser.add_argument("--seeds", nargs=2, metavar=("START", "STOP"), type=int,
                        help="Range of random seeds, excluding STOP (default 200 220)")
+    suite = parser.add_mutually_exclusive_group()
     suite.add_argument("--wide", action="store_true", help="Use the seven fixed 27-minute cases")
-    parser.add_argument("--substitute", action="store_true",
+    suite.add_argument("--variable", action="store_true", help="Extra traffic, engine changes and irregular cuts")
+    suite.add_argument("--substitute", action="store_true",
                         help="Test a missing flight replaced by a similar trajectory, using --seeds")
     args = parser.parse_args()
-    if args.substitute and args.wide:
-        parser.error("The similar-trajectory test needs generated recordings")
+    if args.seeds and args.wide:
+        parser.error("The long recordings use fixed scenes")
     seeds = range(*args.seeds) if args.seeds else SEEDS
     if seeds.start < 0 or seeds.start >= seeds.stop:
         parser.error("Choose nonnegative seeds with START < STOP")
@@ -236,7 +263,9 @@ def main():
         from aircraft_doppler.wide_fixture import SCENES
         keys = [scene for scene in SCENES if scene.split != "pilot"]
     else:
-        kinds = ("substitute",) if args.substitute else PASSES+CONTROLS
+        kinds = VARIABLE_PASSES+VARIABLE_CONTROLS if args.variable else PASSES+CONTROLS
+        if args.substitute:
+            kinds = ("substitute",)
         keys = [(seed, kind) for kind in kinds for seed in seeds]
     with args.output.open("x", newline="", encoding="utf-8") as out, ProcessPoolExecutor(args.jobs) as pool:
         rows = []
@@ -252,7 +281,7 @@ def main():
             elif len(rows) % len(seeds) == 0:
                 batch = rows[-len(seeds):]
                 out.flush()
-                metric = "within_150m_with_pair" if row["kind"] in PASSES else "false_release"
+                metric = "within_150m_with_pair" if row["kind"] in PASSES+VARIABLE_PASSES else "false_release"
                 print(row["kind"], len(batch), "trials,", sum(r["released"] for r in batch),
                       "estimates,", sum(r[metric] for r in batch), metric, flush=True)
         if args.wide and not all(r["passed"] for r in rows):

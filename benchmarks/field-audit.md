@@ -85,3 +85,40 @@ python -m benchmarks.field_trials --substitute --seeds 1200 1400 --jobs 4 --outp
 ```
 
 For the v3 comparison, use the same generator with the solver package from `38f0619`. The [earlier waveform tests](field-validation.md) describe the simulator and success criteria.
+
+## Does v4 work on unseen flight geometries?
+
+We fixed [the v4 solver](https://github.com/KhyBolt/aircraft-doppler/tree/f00242d) before opening the next 200 seeds. Each supplied six positive recordings and six negative controls, all run through the normal offline recording pipeline. The six conditions for one seed share geometry. Count each abstention as a missed opportunity on a positive recording.
+
+| New recordings, 200 of each type | Two traces | Returned a position | Correct flights in order and within 150 m |
+| --- | ---: | ---: | ---: |
+| Single steady tone | 200 | 183 | 181 |
+| Changing mix of overtones | 200 | 167 | 167 |
+| Street noise | 200 | 169 | 168 |
+| Wind and temperature unknown | 199 | 32 | 30 |
+| Sustained engine pitch changes | 200 | 0 | 0 |
+| Wind and overlapping traffic | 200 | 26 | 24 |
+| **Total** | **1,199** | **577** | **570** |
+
+In the [full results](../evidence/field-independent-v4.csv), 574 of the 577 returned positions used the correct pair of aircraft. The median position error was 17 m and the median absolute clock error was 0.12 s among the 577. Three wrong assignments missed by 523 m, 1,298 m and 1,301 m. The last two shared one geometry. The 1,200 negative controls exposed two further errors. One duplicate trajectory gave a point 782 m away. One recording with a 31-second clock jump gave a point 115 m away. A wrong pair or an answer on a negative control counts as a failure even when the position happens to be close.
+
+On the [earlier seeds 600–699](../evidence/field-reserved-v4.csv), v4 returned 274 of 600 positive positions, 273 with the right flights within 150 m. All 600 controls gave no answer. The discrepancy between these groups is why we keep testing new geometries.
+
+### What about engines changing speed?
+
+The variable test adds nine distracting flights per pass and varies the emitted pitch up to 0.055 Hz/s in either direction. Some cases hold the second engine steady, add oscillations or include wind and traffic. The controls drop a track or change the second pass time by 8–41 seconds. The comparison uses 40 geometries with five positive conditions and four controls per geometry.
+
+| Variable-source trials | Two traces | Returned a position | Correct pair within 150 m | Locations on controls |
+| --- | ---: | ---: | ---: | ---: |
+| [v3](../evidence/variable-v3.csv) | 200/200 | 11/200 | 7/200 | 6/160 |
+| [v4](../evidence/variable-v4.csv) | 200/200 | 6/200 | 6/200 | 1/160 |
+
+V4 returned a position only when one engine stayed steady. The six errors were under 86 m. A single negative control with a time jump gave a point 167 m from the recorder. Reliable detection alone is insufficient to identify a location.
+
+Run these checks from the version containing the matching solver and generator. The upper seed bound is excluded.
+
+```sh
+python -m benchmarks.field_trials --seeds 600 700 --jobs 4 --output runs/recheck.csv
+python -m benchmarks.field_trials --seeds 1000 1200 --jobs 4 --output runs/new-scenes.csv
+python -m benchmarks.field_trials --variable --seeds 500 540 --jobs 4 --output runs/engine-changes.csv
+```

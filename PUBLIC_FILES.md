@@ -54,8 +54,10 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - evidence/eclipse-505/summary.json
 - evidence/field-expanded-v2.csv
 - evidence/field-expanded-v3.csv
+- evidence/field-independent-v4.csv
 - evidence/field-original.csv
 - evidence/field-reserved-v3.csv
+- evidence/field-reserved-v4.csv
 - evidence/field-v2.csv
 - evidence/field-v3.csv
 - evidence/field-wide-v3.csv
@@ -67,6 +69,8 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - evidence/substitute-test-v3.csv
 - evidence/substitute-test-v4.csv
 - evidence/summary.json
+- evidence/variable-v3.csv
+- evidence/variable-v4.csv
 - example/candidates.csv
 - example/synthetic.wav
 - example/tracks.csv

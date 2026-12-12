@@ -1,5 +1,5 @@
 e651f7c21564e1dd0347046f89f3df13c3e230bb3450b4c1848f1e3c5cd52fab  ./.gitignore
-787e4044f47315ac6ab82785c615f8fb81691a1ba347c7b450ea8273a7ece939  ./PUBLIC_FILES.md
+468ff328ab1f70f4222ab6cb83c5cf80ecb019a654b2d1ff9c017a009aa878fc  ./PUBLIC_FILES.md
 95ad7fd2038e296ba661859da303b80e99d579f9cedc627889897af962f1faf9  ./README.md
 98fd2543253e23d9ff913a889f24f43f4b577e0b82c1554b30dd7342dd884776  ./RIGHTS.md
 8398704b9ca821fd870f56dccf2745f862b028c654cc5bd77beee023c7cdd973  ./aircraft_doppler/__init__.py
@@ -32,9 +32,9 @@ a429fab4a55cc7172b105fefcddc65caa20389528ca6f95165d622eff0ee0d08  ./aircraft_dop
 38082f4bcd49029930684ce7a4d648a0d73b238df96ffc0c5af5a7d236c11bc9  ./benchmarks/crop_adsb.py
 5ad52b839c108741824c6fd6ccbb58b2f19bb10eceb7f6ecffe88afeb4baa797  ./benchmarks/eclipse-505-protocol.md
 4de4e57f43eba3fb25999e3bc18af1ec1ec3e44140ce61e3184b1b072ac5f6d2  ./benchmarks/eclipse_replay.py
-c05a2b6de925b8b5ea4a440653674c99767fa5d3707e3bc2ac5d7441ac4e2942  ./benchmarks/field-audit.md
+f66a67d0248c2b19c626524097da17cf0056509569a8393170bfa4d2c427e64c  ./benchmarks/field-audit.md
 a24b4419f221de1fef5c216af4a77a732946f7d2fc76a168918eba88d1a9eda3  ./benchmarks/field-validation.md
-f5fee7db30d6aea733bbbb7c76cb400b06d7f7b6a787090db7a315c36720fa7b  ./benchmarks/field_trials.py
+d4add5d205df0de7f535bc20bfa96bc1c6c4a929c79369f0093690b29fbeac3e  ./benchmarks/field_trials.py
 96943016e3bcfa56dffe8b4bbfd64303e0b69a122fe8c93fd99316e8e448c42c  ./benchmarks/livermore-inputs.md
 63fe97240528dd1b2a7e93e1085322661c155f4c5b803be4c82df9249d20b7f5  ./benchmarks/livermore-replay.md
 9bd85ca06010ea628c39a0c1a8b9d76f0b45e945d7cc8587ba5047f308b7b58a  ./benchmarks/livermore_archive.py
@@ -51,8 +51,10 @@ bb8ddc677a7ddd06e23cb190534c8b660cb45e8eee62deb6f9a3542b0c5d4cfe  ./evidence/det
 e9e20059c03a30a65439f54c7ca39e782202d163df41b9446d46138b826d0dca  ./evidence/eclipse-505/summary.json
 dc1578b3c5ca4034e409e12533ac9559f2b59258db681f29c63ae9be10473504  ./evidence/field-expanded-v2.csv
 d0d871fb1a68938eccb839fe5f5c653ae88c12d38ec6001ae5caec0159b81f79  ./evidence/field-expanded-v3.csv
+66b7e93eb9c06de7b644b3921a35d8377a8f808511ebafabd30bf253be812c7c  ./evidence/field-independent-v4.csv
 f25b5eaf2969f7532aa74610ee26d6124d56981ee76c732845fc91c17c32ecd6  ./evidence/field-original.csv
 f7ef709dbae5524becbc88c9380464cb606453bb692ee5185883d9495f2b79bd  ./evidence/field-reserved-v3.csv
+e80c2cc6c4458a19b3f4e072640691018ec6f9260317f264be13f3113ec571c2  ./evidence/field-reserved-v4.csv
 b4a725d855f6bfc6dfaf43a823bac158848b0dc215afd90bc9ab634c5b040311  ./evidence/field-v2.csv
 a577ed4803b0aa1cf5967f332206068671ad5113904dde6c0b2a16433b37033f  ./evidence/field-v3.csv
 328fbc06385dee16080afbfb9889025e133ccfd64e92cba77ff833396b7765b2  ./evidence/field-wide-v3.csv
@@ -64,6 +66,8 @@ d12b3795d8c2d49f22534d010883155b1f45e7d658da9738ab6ed71aa129ca24  ./evidence/gri
 bfac64674c6686315f457b5d8b032f1c084e39d1d74f770dcb237cc10266da6e  ./evidence/substitute-test-v3.csv
 1fc3efbeab3f7784d2bcdca75366e7ea191e4f6309d90cbc526fa8893159d602  ./evidence/substitute-test-v4.csv
 36b9aaba82f266951cc3753d68221c5700d1459025b651fb9cf77dff2ed53a25  ./evidence/summary.json
+6659f1da1a50290a2ce8bca0f68609a1c104afc7a389777e7c1a7dee42367fc9  ./evidence/variable-v3.csv
+d361fcc830c64a27ef66f63886781ce26c587f370ece4d9265cabd33746627b6  ./evidence/variable-v4.csv
 d2c3f2e85e44984b93257bcc535fc541e77227bba79cdbc6c51a18c6f3f53ab6  ./example/candidates.csv
 6b6cedbb75b74037d143b61393de8abb1fa2f138d5eb9e17351e5e038f11cce3  ./example/synthetic.wav
 d14ee08f8c5aab23c1f8903171f5afb4935ef651641d3334e70dc5e2695e12bc  ./example/tracks.csv
