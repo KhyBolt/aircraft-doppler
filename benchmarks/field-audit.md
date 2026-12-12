@@ -99,6 +99,10 @@ The largest error with correct timing was 564 m. The selected paths remained con
 
 We moved the start of the second clip by 31 seconds in each of the four audio tests with weather. V5 gave one location in 212 trials, a miss of 1,605 m on a WAV with added noise. V6 repeated that error. V7 withheld all 212 locations.
 
+### Does the additional speed check change the phone results?
+
+V8 can only reject a previously reported position. We replayed the 181 answers with the [new test](flight-checks.md#can-we-catch-a-bad-location-when-both-flights-are-right), including the five-second edits. It kept 180 with the same coordinates. One Opus pair without weather lost its location, reducing that count from 14 to 13. The original WAV counts stayed at 13 without weather and 19 with weather.
+
 ## What if the right aircraft is missing?
 
 The first [1,200 newly generated trials](../evidence/field-reserved-v3.csv) exposed an error in v3. Of 600 ordinary positive recordings, v3 found two traces in all 600, returned 314 locations with the correct flights, and got 302 within 150 m. It also returned one location on the 600 controls. The point was only 31 m away, **but one of the aircraft was wrong**. That still counts as a failure.

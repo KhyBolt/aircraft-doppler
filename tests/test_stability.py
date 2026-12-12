@@ -117,6 +117,18 @@ class StabilityTests(unittest.TestCase):
                 self.assertEqual(row["status"], "abstained")
                 self.assertIsNone(row["distance_m"])
 
+    def test_changing_speed_check_catches_false_locations_with_missing_tracks(self):
+        from benchmarks.field_trials import trial
+
+        # Both tones are still audible. A different pair of flights
+        # previously passed verification 826 m and 924 m away.
+        for case in ((5085, "missing"), (5180, "missing"), (2316, "substitute"), (2486, "substitute")):
+            with self.subTest(case=case):
+                row = trial(case)
+                self.assertEqual(row["ridges"], 2)
+                self.assertEqual(row["status"], "abstained")
+                self.assertFalse(row["false_release"])
+
     def test_timing_checks_cover_both_location_and_flight_changes(self):
         from benchmarks.field_trials import timing_trial
 

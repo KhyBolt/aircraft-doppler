@@ -53,6 +53,7 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - evidence/best_per_pair.csv
 - evidence/comparison-v6.csv
 - evidence/comparison-v7.csv
+- evidence/comparison-v8.csv
 - evidence/demo.png
 - evidence/detected_events.json
 - evidence/eclipse-505/registered-grid-500m.csv

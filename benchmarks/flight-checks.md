@@ -63,19 +63,25 @@ An earlier development run on new geometries (seeds 5000–5749) exposed two wro
 
 We froze the changes before scoring these recordings. We generated each group with different seeds. Conditions within a group reuse geometry, so these counts describe tests rather than independent recording sites. Each result file includes the trials without a location.
 
-| Test | [v6 results](../evidence/comparison-v6.csv) | [v7 results](../evidence/comparison-v7.csv) |
-| --- | ---: | ---: |
-| Usual conditions, hits / answers out of 1,200 | 526 / 529 | 499 / 502 |
-| Changing pitch and traffic, hits / answers out of 500 | 7 / 8 | 7 / 8 |
-| Controls across those two groups, answers out of 1,600 | 2 | 1 |
-| Lookalike replacements, answers out of 200 | 5 | 5 |
-| Unedited timing, hits / answers out of 250 | 220 / 220 | 210 / 210 |
-| Five-second edits, answers out of 250 | 15 | 17 |
-| Ten-second edits, answers out of 250 | 6 | 2 |
-| Twenty-second edits, answers out of 250 | 2 | 0 |
-| Forty-second edits, answers out of 250 | 0 | 0 |
+| Test | [v6 results](../evidence/comparison-v6.csv) | [v7 results](../evidence/comparison-v7.csv) | [v8 results](../evidence/comparison-v8.csv) |
+| --- | ---: | ---: | ---: |
+| Usual conditions, hits / answers out of 1,200 | 526 / 529 | 499 / 502 | 490 / 492 |
+| Changing pitch and traffic, hits / answers out of 500 | 7 / 8 | 7 / 8 | 5 / 5 |
+| Controls across those two groups, answers out of 1,600 | 2 | 1 | 1 |
+| Lookalike replacements, answers out of 200 | 5 | 5 | 5 |
+| Unedited timing, hits / answers out of 250 | 220 / 220 | 210 / 210 | 210 / 210 |
+| Five-second edits, answers out of 250 | 15 | 17 | 13 |
+| Ten-second edits, answers out of 250 | 6 | 2 | 2 |
+| Twenty-second edits, answers out of 250 | 2 | 0 | 0 |
+| Forty-second edits, answers out of 250 | 0 | 0 | 0 |
 
-A hit requires the correct pair within 150 m. Any answer on a control, replacement or edit is a failure. Both versions missed by 1,065 m when the true flight was absent, 1,985 m with a small pitch trend and 1,222 m on a ten-second edit. V7 caught more edits overall, but missed two more five-second edits. Three of the ten-second and twenty-second edits that passed v6 used the wrong flights.
+A hit requires the correct pair within 150 m. Any answer on a control, replacement or edit is a failure. All three versions missed by 1,065 m when the true flight was absent and by 1,222 m on a ten-second edit.
+
+### Can we catch a bad location when both flights are right?
+
+V6 and [v7](https://github.com/KhyBolt/aircraft-doppler/tree/985e913) both missed by 1,985 m when an engine changed pitch slightly. V8 withheld that location. It fits a second explanation to the audio alone, allowing a plane to change speed by up to 0.3 m/s each second along a straight path. It rejects the location when this alternative more than halves mean squared error on both fitted and reserved sound, and the average gain exceeds the estimated noise variance with a 1/16 Hz floor on standard deviation.
+
+The check can only withhold a location. It also cost nine good answers in the usual tests and two in the changing-pitch tests. Only five of 500 changing-pitch trials returned locations in v8. Changing engine tones remain a major limitation.
 
 ## Repeat the tests
 

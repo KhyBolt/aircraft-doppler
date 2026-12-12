@@ -8,6 +8,26 @@ class PhysicsTests(unittest.TestCase):
     def setUp(self):
         self.t = np.arange(-100,101,2.0)
 
+    def test_straight_flight_with_changing_speed_predicts_withheld_frequencies(self):
+        from aircraft_doppler.measurement import fit_ideal_trace, fit_changing_speed
+
+        # Choose emission times directly. The solver has to recover them
+        # from arrival times and must predict samples omitted from the fit.
+        u = np.linspace(-34, 34, 201)
+        for a in (-.19, 0., .23):
+            with self.subTest(acceleration=a):
+                x = 75.*u + .5*a*u*u
+                distance = np.hypot(x, 1300.)
+                times = 121.+u+distance/343.
+                hz = 121./(1+(75.+a*u)*x/(distance*343.))
+                train = abs(u-6.) > 4.
+                baseline = fit_ideal_trace(times[train], hz[train], (80., 1200., 120., 125.))
+                values = np.column_stack((times[train], hz[train]))
+                acceleration, mse, predicted = fit_changing_speed(values, times[~train], baseline, 343.)
+                self.assertAlmostEqual(acceleration, a, places=5)
+                self.assertLess(mse, 1.e-10)
+                np.testing.assert_allclose(predicted, hz[~train], rtol=1.e-6)
+
     def test_stationary_source_and_propagation_delay(self):
         tr = Track("fixed",self.t,np.tile([3430,0,0],(len(self.t),1)))
         cv = forward_curve(tr,[0,0,0])

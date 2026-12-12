@@ -1,6 +1,6 @@
 """Guarded temporal validation of locked track/location/clock hypotheses."""
 import numpy as np
-from .measurement import fit_ideal_trace, ideal_received_frequency
+from .measurement import fit_changing_speed, fit_ideal_trace, ideal_received_frequency
 from .physics import forward_curve
 
 PERIOD_S = 16.0
@@ -84,7 +84,7 @@ def training_jitter_hz(times, residuals, window_s):
     return float(1.4826*np.median(abs(diff-np.median(diff)))/np.sqrt(2))
 
 
-def _free_path_better(details, reference, blocks, sound_speed):
+def _free_path_better(details, reference, training, blocks, sound_speed):
     """Challenge a track against a straight flight fitted without the catalogue."""
     t, hz = np.vstack(blocks).T
     predicted = ideal_received_frequency(
@@ -98,7 +98,24 @@ def _free_path_better(details, reference, blocks, sound_speed):
     gain = float(np.mean(actual-simple))
     details.update(audio_only_heldout_rmse_hz=float(np.sqrt(simple[1])),
                    audio_only_gain_hz2=gain, audio_only_margin_hz2=margin)
-    return gain > margin and np.all(simple < ALTERNATIVE_LOSS_RATIO*actual)
+    if gain > margin and np.all(simple < ALTERNATIVE_LOSS_RATIO*actual):
+        return True
+
+    # A changing speed gives the challenger one more free parameter.
+    # Require it to halve the squared error on *each* split and account
+    # for at least one noise variance beyond the measurement floor.
+    resolution = max(PITCH_FLOOR_HZ**2, details["training_jitter_hz"]**2)
+    if np.mean(actual) <= resolution:
+        return False
+    alternative = fit_changing_speed(training, t, reference, sound_speed)
+    if alternative is None:
+        return False
+    change, fitted, prediction = alternative
+    reserved = float(np.mean((hz-prediction)**2))
+    details["changing_speed"] = {"acceleration_mps2": change, "training_mse_hz2": fitted,
+                                 "heldout_mse_hz2": reserved}
+    changing = np.array([fitted, reserved])
+    return np.mean(actual-changing) > resolution and np.all(2*changing < actual)
 
 
 def check_locked_hypothesis(winner, tracks, train, held, sound_speed, bin_spacing, *,
@@ -174,7 +191,7 @@ def check_locked_hypothesis(winner, tracks, train, held, sound_speed, bin_spacin
                 details["heldout_rmse_hz"] = float(np.sqrt(np.mean(np.square(errors))))
                 if details["heldout_rmse_hz"] > pitch_limit:
                     reasons.append(f"Event {i} exceeds the absolute RMSE limit on withheld audio")
-                if window_s is not None and _free_path_better(details, reference, blocks, sound_speed):
+                if window_s is not None and _free_path_better(details, reference, training, blocks, sound_speed):
                     reasons.append(f"Event {i} fits a free path better on both fitted and withheld audio")
         if fraction < MIN_PASS_FRACTION:
             reasons.append(f"Event {i} failed locked predictions on withheld audio ({fraction:.0%} blocks passed)")
