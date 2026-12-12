@@ -25,6 +25,8 @@ def _print_location(result, output):
         print(f"Pitch traces   {result['ridges_detected']}    Flight segments   {result['track_segments']}")
     if "saved_csv" in result["flight_data"]:
         print(f"Offline tracks      {output / result['flight_data']['saved_csv']}")
+    if "saved_json" in result["atmosphere"]:
+        print(f"Offline weather     {output / result['atmosphere']['saved_json']}")
     print(f"Map and checks      {output / 'result-map.html'}")
 
 
@@ -156,16 +158,22 @@ def main():
         print(write_geographic_grid(args.bounds,args.spacing,args.dem,args.geoid,args.output,args.mic_height))
     elif args.command == "locate":
         from .intake import locate_recording
+        interactive = not args.json and sys.stdout.isatty()
+
+        def progress(message):
+            print(message, file=sys.stderr, flush=True)
+
         try:
             result = locate_recording(args.audio, args.tracks, args.start_utc, args.area_center,
                                       args.output, channel=args.channel, max_seconds=args.max_seconds,
                                       published_reference=args.published_reference, second_audio=args.second_audio,
                                       clip_gap_s=args.clip_gap_s, area_width_km=args.area_width_km,
                                       time_radius_s=args.time_radius_s, save_tracks=args.save_tracks,
-                                      weather=args.weather, workers=args.workers, second_start_utc=args.second_start_utc)
+                                      weather=args.weather, workers=args.workers, second_start_utc=args.second_start_utc,
+                                      progress=progress if interactive and sys.stderr.isatty() else None)
         except (OSError, ValueError) as error:
             parser.error(str(error))
-        if args.json or not sys.stdout.isatty():
+        if not interactive:
             print(json.dumps(result, indent=2, allow_nan=False))
         else:
             _print_location(result, args.output)

@@ -38,6 +38,28 @@ def example():
 
 
 class WeatherTests(unittest.TestCase):
+    def test_weather_errors_affect_only_the_supplied_profile(self):
+        from benchmarks.field_trials import EPOCH as epoch, render
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"weather.json"
+
+            def sample(perturb):
+                wave, rows, _ = render(2000, "wind", weather_path=path, perturb=perturb)
+                model = Atmosphere.from_hourly(json.loads(path.read_text()), (0., 0., 0.),
+                                               epoch, epoch-200, epoch+300)
+                c, wind = model.path_mean(np.array([50., 180.]), np.array([400., 1500.]))
+                return wave, rows, c, wind
+
+            original, tracks, c, wind = sample(False)
+            replay, same_tracks, other_c, other_wind = sample(True)
+        np.testing.assert_array_equal(original, replay)
+        np.testing.assert_array_equal(tracks, same_tracks)
+        self.assertTrue(np.all((abs(c-other_c) > 0) & (abs(c-other_c) <= 1)))
+        change = abs(wind[:, :2]-other_wind[:, :2])
+        self.assertTrue(np.all((change > 0) & (change <= 1.5)))
+        assert_allclose(wind[0], wind[1])
+
     def test_downloaded_tracks_and_weather_replay_the_same_solution_offline(self):
         audio, truth, flights = recording()
         origin, axes = _local_frame((0., 0., 0.))

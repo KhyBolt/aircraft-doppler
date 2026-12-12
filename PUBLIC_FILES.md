@@ -38,6 +38,7 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - benchmarks/field-audit.md
 - benchmarks/field-validation.md
 - benchmarks/field_trials.py
+- benchmarks/flight-checks.md
 - benchmarks/livermore-inputs.md
 - benchmarks/livermore-replay.md
 - benchmarks/livermore_archive.py
@@ -47,6 +48,8 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - benchmarks/plot_eclipse.py
 - benchmarks/range_wav.py
 - demo_replay.py
+- evidence/assignment-audit-v4.csv
+- evidence/assignment-audit-v5.csv
 - evidence/best_per_pair.csv
 - evidence/demo.png
 - evidence/detected_events.json
@@ -64,13 +67,19 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - evidence/grid_25m.csv
 - evidence/grid_500m.csv
 - evidence/scorecard.csv
+- evidence/substitute-audit-v4.csv
+- evidence/substitute-audit-v5.csv
 - evidence/substitute-dev-v3.csv
 - evidence/substitute-dev-v4.csv
 - evidence/substitute-test-v3.csv
 - evidence/substitute-test-v4.csv
 - evidence/summary.json
+- evidence/variable-audit-v4.csv
+- evidence/variable-audit-v5.csv
 - evidence/variable-v3.csv
 - evidence/variable-v4.csv
+- evidence/weather-exact-v5.csv
+- evidence/weather-perturbed-v5.csv
 - example/candidates.csv
 - example/synthetic.wav
 - example/tracks.csv

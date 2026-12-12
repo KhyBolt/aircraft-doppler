@@ -13,7 +13,7 @@ from aircraft_doppler.search import Event
 from aircraft_doppler.stability import check_stability, fit_pair, survey_modes
 
 
-def scene(clocks, slopes=(0., 0.), translation=None):
+def scene(clocks, slopes=(0., 0.), translation=None, source_hz=120.):
     tracks = []
     events = []
     observer = (500., -500., 0.)
@@ -30,9 +30,10 @@ def scene(clocks, slopes=(0., 0.), translation=None):
         curve = forward_curve(track, observer)
         t = np.arange(-30., 30.1, .25)+mid
         emission = np.interp(t+clock, curve.arrival_s, curve.emission_s)
-        source = 120.+slope*(emission-emission[len(t)//2])
+        source = source_hz+slope*(emission-emission[len(t)//2])
         hz = source*np.interp(t+clock, curve.arrival_s, curve.ratio)
-        events.append(Event((t[0], t[-1]), mid, (105., 135., .2), trace_points=np.column_stack((t, hz)).tolist()))
+        events.append(Event((t[0], t[-1]), mid, (source_hz-15., source_hz+15., .2),
+                            trace_points=np.column_stack((t, hz)).tolist()))
     training, held = zip(*(split_trace(e.trace_points, field=True) for e in events))
     profile = Profile(tracks, events, field=True, trace_override=training, clock_half_s=12.)
     lattice = [(x, y, 0) for x in range(-2000, 2001, 500) for y in range(-2000, 2001, 500)]
@@ -41,6 +42,29 @@ def scene(clocks, slopes=(0., 0.), translation=None):
 
 
 class StabilityTests(unittest.TestCase):
+    def test_sharp_minimum_outside_the_coarse_loss_margin_is_not_discarded(self):
+        shift = np.array([750., 250., 0.])
+        profile, _, _, table = scene((2., 2.), translation=shift, source_hz=240.)
+        identity = "other-0|other-1"
+        other = table[table.flight_pair == identity]
+        self.assertGreater(other.loss_hz2.min(), table.iloc[0].loss_hz2+2.)
+        _, modes = survey_modes(profile, table, 2000)
+        rival = min((m for m in modes if m.identity == identity), key=lambda m: m.loss)
+        assert_allclose(rival.xy, (1250., -250.), atol=.01)
+        self.assertLess(rival.loss, 1.e-9)
+
+    def test_prediction_must_survive_plausible_rivals_on_new_frames(self):
+        from benchmarks.field_trials import trial
+
+        # Street interference affects the fitted peaks, but the other
+        # aircraft predicts the held frames better. A change in sound speed
+        # also makes two distant locations almost tie in the windy case.
+        for case in ((1109, "street"), (1020, "wind")):
+            with self.subTest(case=case):
+                row = trial(case)
+                self.assertEqual(row["ridges"], 2)
+                self.assertEqual(row["status"], "abstained")
+
     def test_between_cell_competitor_gets_the_same_continuous_fit(self):
         offset = np.array([630., 415., 0.])
         profile, held, lattice, table = scene((2., 2.), translation=offset)

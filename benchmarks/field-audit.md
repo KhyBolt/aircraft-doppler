@@ -51,13 +51,13 @@ We expanded the [Livermore phone comparison](field-validation.md) from 17 pairs 
 | Phone test | Default | With weather |
 | --- | ---: | ---: |
 | Original 17 pairs | 3 locations | 5 locations |
-| All 53 pairs, including the 17 | 8 locations (8–306 m) | 14 locations (39–365 m) |
+| All 53 pairs, including the 17 | 8 locations (7.5–306 m) | 14 locations (39–365 m) |
 | Second start moved by 5 seconds | 5 locations (143–503 m) | 6 locations (103–526 m) |
 | Second start moved by 31 seconds, v3 | 1 location (544 m) | 0 locations |
 | Second start moved by 31 seconds, v4 | 0 locations | 0 locations |
 | One flight removed, 72 tests | 0 locations | 0 locations |
 
-For the ten comparisons returning a point with both the original and five-second-shifted timing, the estimates moved **144–536 m**. Keep any original fractional timestamps.
+For the ten comparisons returning a point with both the original and five-second-shifted timing, the estimates moved **144–536 m**. Keep any original fractional timestamps. We repeated all 462 phone runs with [v5](flight-checks.md), including both weather settings and every control. Each returned position matched the previous one and the other runs still gave no answer.
 
 In every unaltered pair with a location, each selected path had a regional report within 100 m of the corresponding study track at that time. Proximity alone cannot verify identity. We found distinct matching paths for both flights in 36 pairs and removed each in turn, including other segments of the matched aircraft. The 31-second error exposed a failure after v3 was frozen. We replayed every v3 estimate after fixing it.
 

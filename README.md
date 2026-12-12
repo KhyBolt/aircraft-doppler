@@ -2,7 +2,7 @@
 
 Where was a recording made? If the microphone stayed in one spot and caught two aircraft flying past, the change in pitch can help narrow it down. Give the tool a rough area and start time. It finds the flyovers in the audio and downloads nearby flight history automatically.
 
-**This is an experiment.** In a [test on 20 new outdoor recordings](benchmarks/field-audit.md), the solver returned three locations with default settings and four with weather. Those four were 39–219 m from the published points. All six recordings near airports went unanswered. A missing flight can still lead to a wrong answer.
+**This is an experiment.** In a [test on 20 new outdoor recordings](benchmarks/field-audit.md), the solver returned three locations with default settings and four with weather. Those four were 39–219 m from the published points. All six recordings near airports went unanswered. [Similar flights and incorrect timing](benchmarks/flight-checks.md) can still put a location kilometres away.
 
 ## Install
 
@@ -24,7 +24,8 @@ python -m aircraft_doppler locate --audio recording.mp4 --start-utc 2026-06-01T1
 
 1. Replace the filename and the time of the **first audio sample**. Include the time zone. The default search goes 80 seconds either side. Use `--time-radius-s 120` for two minutes.
 2. Replace the three area values with the center latitude, longitude and estimated recorder height in metres above the WGS84 ellipsoid. The default square is 10 km wide. Use `--area-width-km 20` if needed. Larger searches can take longer than the default two minutes. `--max-seconds 540` allows up to nine minutes of search time.
-3. Open `result-map.html` in the new output folder. Use a fresh folder for each run.
+3. If you have a noncommercial use and are comfortable sharing an approximate location and dates with Open-Meteo, add `--weather auto`. Historical weather helped on [real phone recordings](benchmarks/field-audit.md) and [simulated windy passes](benchmarks/flight-checks.md#how-much-does-weather-matter).
+4. Open `result-map.html` in the new output folder. Use a fresh folder for each run.
 
 **Two files from the same spot?** Supply the earlier one first. Add `--second-audio later.wav --second-start-utc 2026-06-01T14:12:30Z` or give the time between file starts with `--second-audio later.wav --clip-gap-s 750`. The clips must be disjoint and share the same clock error. Keep fractions of a second if you have them. A five-second mistake in the gap moved test estimates by 144–536 m.
 
@@ -82,7 +83,7 @@ python -m aircraft_doppler locate --audio runs/livermore-input/N9393T_R02_2026-0
 
 Run the bundled example with `python demo_replay.py --output runs/demo` (choose an empty directory). Run the offline test suite with `python -m unittest discover -s tests`; set `LIVERMORE_AUDIO_DIR` to the two original WAVs to include the study-audio check.
 
-[New recordings and deliberately misleading flights](benchmarks/field-audit.md) · [Earlier field and waveform tests](benchmarks/field-validation.md)
+[Similar flights, weather and timing errors](benchmarks/flight-checks.md) · [Outdoor and phone recordings](benchmarks/field-audit.md) · [Earlier field and waveform tests](benchmarks/field-validation.md)
 
 [Bundled test replay](demo_replay.py) · [Generated inputs](example/) · [Saved result](evidence/summary.json) · [Control scorecard](evidence/scorecard.csv)
 

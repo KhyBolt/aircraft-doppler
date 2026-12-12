@@ -8,6 +8,7 @@ import argparse
 from concurrent.futures import ProcessPoolExecutor
 import csv
 from datetime import datetime
+from functools import partial
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,6 +19,7 @@ from scipy.io import wavfile
 from scipy.signal import lfilter
 
 from aircraft_doppler.intake import locate_recording
+from aircraft_doppler.weather import hourly_variables
 
 
 START = "2024-04-07T16:34:18Z"
@@ -108,7 +110,30 @@ def _substitute(seed, track):
     track[:, 0] += rng.uniform(-6., 6.)
 
 
-def render(seed, scenario):
+def _weather_profile(c, wind, error_seed=None):
+    """Constant synthetic weather, independent of the recorder and flight paths."""
+    east, north = wind[:2]
+    if error_seed is not None:
+        rng = np.random.default_rng(error_seed)
+        c += rng.uniform(-1., 1.)
+        east, north = wind[:2] + rng.uniform(-1.5, 1.5, 2)
+    hours = {"time": ["2024-04-07T16:00", "2024-04-07T17:00"]}
+    units = {"time": "iso8601"}
+    for name in hourly_variables():
+        if name.startswith("geopotential"):
+            value, unit = (1001-int(name.split("_")[-1][:-3]))*16, "m"
+        elif name.startswith("temperature"):
+            value, unit = c**2/(1.4*287.05)-273.15, "°C"
+        elif name.startswith("wind_speed"):
+            value, unit = np.hypot(east, north), "m/s"
+        else:
+            value, unit = np.degrees(np.arctan2(-east, -north)) % 360, "°"
+        hours[name], units[name] = [value, value], unit
+    return {"latitude": 0., "longitude": 0., "elevation": 0., "utc_offset_seconds": 0,
+            "hourly": hours, "hourly_units": units}
+
+
+def render(seed, scenario, *, weather_path=None, perturb=False):
     kind, slopes, gap = _source(seed, scenario)
     variable = scenario in VARIABLE_PASSES+VARIABLE_CONTROLS
     count = 10 if variable else 6
@@ -124,6 +149,9 @@ def render(seed, scenario):
     weather = kind in ("wind", "traffic")
     c = rng.uniform(337., 349.) if weather else 343.
     wind = np.r_[rng.uniform(-6, 6, 2), 0.] if weather else np.zeros(3)
+    if weather_path is not None:
+        profile = _weather_profile(c, wind, seed+550055 if perturb else None)
+        weather_path.write_text(json.dumps(profile), encoding="utf-8")
     # Independent permutation. Aircraft order conveys no information.
     labels = iter(np.random.default_rng(seed+1000).permutation(2*count+2))
     expected, tracks = [], []
@@ -184,11 +212,12 @@ def render(seed, scenario):
     return samples, rows, (observer, clock, expected)
 
 
-def trial(key):
+def trial(key, *, weather=None):
     seed, kind = key
-    samples, rows, truth = render(seed, kind)
     with TemporaryDirectory() as folder:
         root = Path(folder)
+        profile = root/"weather.json" if weather else None
+        samples, rows, truth = render(seed, kind, weather_path=profile, perturb=weather == "perturbed")
         wav, flights = root/"audio.wav", root/"tracks.csv"
         wavfile.write(wav, RATE, samples)
         with flights.open("w", newline="", encoding="utf-8") as out:
@@ -196,7 +225,7 @@ def trial(key):
             writer.writerow(("flight_id", "time_s", "latitude", "longitude", "altitude_ellipsoid_m"))
             writer.writerows(rows)
         result = locate_recording(wav, flights, START, (0., 0., 0.), root/"out",
-                                  time_radius_s=20, area_width_km=3)
+                                  time_radius_s=20, area_width_km=3, weather=profile)
     observer, clock, expected = truth
     released = result["status"] == "supported_under_model"
     row = dict(seed=seed, kind=kind, ridges=result["ridges_detected"], status=result["status"],
@@ -252,6 +281,8 @@ def main():
     suite.add_argument("--variable", action="store_true", help="Extra traffic, engine changes and irregular cuts")
     suite.add_argument("--substitute", action="store_true",
                         help="Test a missing flight replaced by a similar trajectory, using --seeds")
+    suite.add_argument("--weather", choices=("exact", "perturbed"),
+                       help="Supply the simulated wind and temperature, optionally with errors")
     args = parser.parse_args()
     if args.seeds and args.wide:
         parser.error("The long recordings use fixed scenes")
@@ -266,10 +297,13 @@ def main():
         kinds = VARIABLE_PASSES+VARIABLE_CONTROLS if args.variable else PASSES+CONTROLS
         if args.substitute:
             kinds = ("substitute",)
+        if args.weather:
+            kinds = ("wind", "traffic", "missing", "clock", "ambiguous")
         keys = [(seed, kind) for kind in kinds for seed in seeds]
     with args.output.open("x", newline="", encoding="utf-8") as out, ProcessPoolExecutor(args.jobs) as pool:
         rows = []
-        for row in pool.map(wide_trial if args.wide else trial, keys):
+        run = wide_trial if args.wide else partial(trial, weather=args.weather)
+        for row in pool.map(run, keys):
             if not rows:
                 writer = csv.DictWriter(out, fieldnames=list(row))
                 writer.writeheader()

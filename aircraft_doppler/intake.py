@@ -93,6 +93,10 @@ def _lat_lon(point):
 
 def _guidance(result, max_seconds):
     """Suggest a next step based on the stage reached, without using a rejected point."""
+    if result["status"] == "weather_unavailable":
+        return "Retry with matching saved weather or omit --weather to use still air."
+    if result["status"] == "archive_no_tracks":
+        return "Check the recording date and area, or supply a regional flight CSV with --tracks."
     if result["status"] == "timed_out":
         if max_seconds < 540:
             return "The search stopped before verification finished. Try a new folder with --max-seconds 540."
@@ -111,7 +115,7 @@ def _guidance(result, max_seconds):
 def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=None, max_seconds=120,
                      published_reference=None, second_audio=None, clip_gap_s=None,
                      area_width_km=2 * EDGE_M // 1000, time_radius_s=CLOCK_HALF_S, save_tracks=False,
-                     weather=None, workers=1, second_start_utc=None):
+                     weather=None, workers=1, second_start_utc=None, progress=None):
     """Run the guarded profile on one recording or two timed clips."""
     if not np.isfinite(max_seconds) or max_seconds <= 0:
         raise ValueError("--max-seconds must be positive and finite")
@@ -160,6 +164,8 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=N
         "status": "not_requested"}
 
     if tracks is not None:
+        if progress:
+            progress("Reading saved flight tracks...")
         catalogue, frame = load_tracks(tracks, return_frame=True)
         if frame != "ecef":
             raise ValueError("--tracks must supply WGS84 latitude, longitude, and altitude_ellipsoid_m")
@@ -172,6 +178,8 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=N
         start = anchor.timestamp() - time_radius_s - ARCHIVE_PRE_ROLL_S
         stop = anchor.timestamp() + duration + time_radius_s + ARCHIVE_POST_ROLL_S
         if tracks is None:
+            if progress:
+                progress("Downloading regional flight history...")
             archive_info.update(requested_start_utc=datetime.fromtimestamp(start, timezone.utc).isoformat(),
                                 requested_end_utc=datetime.fromtimestamp(stop, timezone.utc).isoformat())
             save_csv = output / "tracks.csv" if save_tracks else None
@@ -223,6 +231,8 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=N
         report["inputs_sha256"]["tracks"] = digest.hexdigest()
         atmosphere = None
         if weather is not None:
+            if progress:
+                progress("Downloading wind and temperature..." if weather == "auto" else "Reading saved weather...")
             saved = output / "weather.json"
             try:
                 atmosphere = fetch_weather(weather, area_center, anchor.timestamp(), start, stop, saved, deadline)
@@ -232,10 +242,14 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=N
                 return None
             conditions.update(status="loaded", saved_json=saved.name, sha256=_sha256(saved),
                               attribution="Open-Meteo (https://open-meteo.com/), CC BY 4.0")
+        if progress:
+            progress(f"Checking the audio against {len(local)} flight segments...")
         return local, atmosphere
 
     with TemporaryDirectory(prefix="aircraft-doppler-") as scratch:
         guarded = Path(scratch) / "guarded"
+        if progress:
+            progress("Listening for flyovers...")
         try:
             fit = infer(audio, None, None, guarded, hardened=True, channel=channel,
                         deadline=deadline, field_detection=True, second_audio_path=second_audio,

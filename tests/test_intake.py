@@ -37,6 +37,7 @@ def invoke(*args, terminal=False):
     stdout = io.StringIO()
     stdout.isatty = lambda: terminal
     stderr = io.StringIO()
+    stderr.isatty = lambda: terminal
     with patch("sys.argv", ["aircraft-doppler", *map(str, args)]):
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             try:
@@ -50,7 +51,7 @@ class LocationSummaryTests(unittest.TestCase):
     def test_terminal_hides_unverified_coordinates_and_redirects_preserve_json(self):
         report = {"status": "abstained", "diagnostic_candidate": {"lat_lon": [1.23456, 2.34567]},
                   "ridges_detected": 1, "track_segments": 32,
-                  "abstention_reasons": ["Only one pass held up."], "flight_data": {}}
+                  "abstention_reasons": ["Only one pass held up."], "flight_data": {}, "atmosphere": {}}
         with patch("aircraft_doppler.intake.locate_recording", return_value=report):
             args = ["locate", "--audio", "a.wav", "--start-utc", "2024-04-07T16:34:18Z",
                     "--area-center", "0", "0", "0", "--output", "test"]
@@ -63,11 +64,14 @@ class LocationSummaryTests(unittest.TestCase):
             self.assertEqual(json.loads(invoke(*args, "--json", terminal=True)[1]), report)
             self.assertEqual(json.loads(invoke(*args)[1]), report)
             report.update(status="supported_under_model", estimated_lat_lon=[-1.234566, 2.345674],
+                          atmosphere={"saved_json": "weather.json"}, flight_data={"saved_csv": "tracks.csv"},
                           estimated_audio_start_utc="2024-04-07T16:34:19+00:00", abstention_reasons=[])
             code, message, _ = invoke(*args, terminal=True)
             self.assertEqual(code, 0)
             self.assertIn("-1.23457, 2.34567", message)
             self.assertIn("16:34:19", message)
+            self.assertIn("weather.json", message)
+            self.assertIn("tracks.csv", message)
 
 
 class AudioIntakeTests(unittest.TestCase):
@@ -419,6 +423,17 @@ class ArchiveIntakeTests(unittest.TestCase):
             report = json.loads(stdout)
             self.assertEqual(report["flight_data"]["status"], "not_requested")
             self.assertEqual(report["outcome"], "no_supported_ridge")
+            with patch("aircraft_doppler.intake.fetch_regional_tracks") as fetch:
+                args = ("locate", "--audio", recording, "--start-utc", "2024-04-07T16:34:18Z",
+                        "--area-center", 0, 0, 0, "--weather", "auto")
+                _, message, progress = invoke(*args, "--output", path / "terminal", terminal=True)
+                self.assertIn("No verified location", message)
+                self.assertIn("Listening", progress)
+                self.assertNotIn("Downloading", progress)
+                _, raw, progress = invoke(*args, "--output", path / "json", "--json", terminal=True)
+                self.assertEqual(json.loads(raw)["outcome"], "no_supported_ridge")
+                self.assertEqual(progress, "")
+                fetch.assert_not_called()
 
     def test_missing_or_unavailable_archive_is_not_a_failed_audio_detection(self):
         epoch = 1712507658
@@ -453,6 +468,8 @@ class ArchiveIntakeTests(unittest.TestCase):
                     self.assertEqual(report["ridges_detected"], 2)
                     self.assertEqual(report["outcome"], message)
                     self.assertEqual(report["flight_data"]["status"], message)
+                    if message == "archive_no_tracks":
+                        self.assertIn("--tracks", report["guidance"])
                     self.assertIsNone(report["diagnostic_candidate"])
                     self.assertIsNone(map_data(out / "result-map.html")["receiver"])
 

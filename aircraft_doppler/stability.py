@@ -199,8 +199,11 @@ def survey_modes(profile, survey, edge):
     pair lands exactly on a grid point. Keep separate starts for mirrored
     paths. A failed fit still gets its measured grid neighborhood checked.
     """
-    margin = STAGES[0][3]
-    viable = survey[survey.loss_hz2 <= survey.iloc[0].loss_hz2+margin]
+    # A narrow minimum can look uncompetitive 250 m away. Give every
+    # retained assignment one continuous fit before comparing it with
+    # others. Keep the wider set of starts for close competitors.
+    viable = survey[(survey.loss_hz2 <= survey.iloc[0].loss_hz2+STAGES[0][3])
+                    | ~survey.duplicated(profile.pair_columns)]
     modes = []
     for key, rows in viable.groupby(profile.pair_columns, sort=False):
         identity = key[0]
@@ -274,6 +277,7 @@ def check_stability(profile, indices, winner, same_audio, held, positions, edge,
             reasons.append("The alternative location check did not converge")
     # A cut or incorrect interval can masquerade as an observer displacement.
     # Fit the two clocks on training frames, then predict the untouched frames.
+    original_held = pair.held_loss(fixed, held)
     fits = [pair.solve(seed, edge, "separate_clocks") for seed in pair.split_seeds(positions)]
     converged = [fit for fit in fits if fit is not None]
     if not converged or fits[0] is None:
@@ -283,7 +287,6 @@ def check_stability(profile, indices, winner, same_audio, held, positions, edge,
         # one further distant challenge using training data only. With
         # multiple starts require a material gain on held audio as well.
         distant = [fit for fit in converged if np.linalg.norm(fit.xy-fixed.xy) > MAX_SPAN_M]
-        original_held = pair.held_loss(fixed, held)
         split = fits[0]
         primary_failed = (
             np.linalg.norm(split.xy-fixed.xy) > MAX_SPAN_M and split.cost < ALTERNATIVE_LOSS_RATIO*fixed.cost
@@ -310,6 +313,22 @@ def check_stability(profile, indices, winner, same_audio, held, positions, edge,
     if profile.end_flow is None:
         probes["sound_speed"] = "the speed of sound"
     viable = same_audio[same_audio.loss_hz2 <= TRACE_RMSE_LIMIT_HZ**2].drop_duplicates("flight_pair")
+    # Select one challenger using the training scores alone. A reversal
+    # on the reserved frames can veto the fix, never promote the runner-up.
+    challengers = viable[viable.flight_pair != winner.flight_pair]
+    if not challengers.empty:
+        runner = challengers.iloc[0]
+        candidate = _Pair(profile, indices, runner.flight_pair)
+        fitted = candidate.solve(_seed(runner), edge)
+        if fitted is None:
+            reasons.append("The alternative flight check did not converge")
+        else:
+            alternate_held = candidate.held_loss(fitted, held)
+            audit["alternative_flights"] = {"heldout_mse_hz2": alternate_held,
+                                            "selected_heldout_mse_hz2": original_held}
+            if (alternate_held < ALTERNATIVE_LOSS_RATIO*original_held
+                    and original_held-alternate_held > PAIR_MSE_GAP_HZ2):
+                reasons.append("Another flight pair predicts the withheld audio more accurately")
     for mode, label in probes.items():
         locked = pair.solve(origin, edge, mode)
         if locked is None:
@@ -317,24 +336,23 @@ def check_stability(profile, indices, winner, same_audio, held, positions, edge,
             continue
         if mode == "sound_speed":
             diagnostic = locked
-        best = locked
+        closest = None
         failed = 0
-        for _, row in viable.iterrows():
-            if row.flight_pair == winner.flight_pair:
-                continue
+        for _, row in challengers.iterrows():
             candidate = _Pair(profile, indices, row.flight_pair)
             other = candidate.solve(_seed(row), edge, mode)
             if other is None:
                 failed += 1
-            elif other.cost < best.cost:
-                best = other
-        changed = best is not locked
-        shift = float(np.linalg.norm(best.xy-origin[:2]))
-        audit[mode] = {"changed_flights": changed, "position_shift_m": shift,
+            elif closest is None or other.cost < closest.cost:
+                closest = other
+        gap = float(closest.cost-locked.cost) if closest is not None else None
+        shift = float(np.linalg.norm(locked.xy-origin[:2]))
+        audit[mode] = {"changed_flights": gap is not None and gap < 0, "position_shift_m": shift,
+                       "alternative_gap_hz2": gap,
                        "assignments_screened": len(viable)-failed, "failed_fits": failed}
         if failed:
             reasons.append(f"A competing flight fit did not converge under changes in {label}")
-        if changed or shift > MAX_SPAN_M:
+        if (gap is not None and gap <= PAIR_MSE_GAP_HZ2) or shift > MAX_SPAN_M:
             reasons.append(f"The flight assignment or location is sensitive to changes in {label}")
     # The reported position, clock and source frequencies must themselves
     # predict the peaks. Refitting the speed of sound also moves all three.
