@@ -1,5 +1,6 @@
-"""Guarded temporal validation of locked synthetic track/location/clock hypotheses."""
+"""Guarded temporal validation of locked track/location/clock hypotheses."""
 import numpy as np
+from .measurement import fit_ideal_trace
 from .physics import forward_curve
 
 PERIOD_S = 16.0
@@ -10,6 +11,7 @@ MIN_BLOCK_OBSERVATIONS = 5
 MIN_HELDOUT_BLOCKS = 3
 MIN_TRAIN_OBSERVATIONS = 32
 MAX_NOISE_MULTIPLIER = 3.0
+MAX_SHAPE_RMSE_RATIO = 2.0
 MIN_PASS_FRACTION = .75
 BIN_FLOOR_FRACTION = .125
 SETTINGS = {"period_s": PERIOD_S, "holdout_phase_s":[BLOCK_LO_S,BLOCK_HI_S],
@@ -19,10 +21,22 @@ SETTINGS = {"period_s": PERIOD_S, "holdout_phase_s":[BLOCK_LO_S,BLOCK_HI_S],
             "stft_bin_floor_fraction":BIN_FLOOR_FRACTION}
 
 
-def split_trace(values):
+def split_trace(values, *, field=False):
     """Disjoint fit/verification samples with a one-full-Hann-window guard."""
     trace = np.asarray(values,dtype=float)
     elapsed = trace[:,0] - trace[0,0]
+    if field and elapsed[-1] < MIN_HELDOUT_BLOCKS*PERIOD_S:
+        # For short passes, reserve a four-second block in each third
+        # of the observed frames. Use times only, before any matching.
+        # One second keeps even the closest fit and check Hann windows
+        # disjoint. Require well-separated centers even on broken traces.
+        centers = np.quantile(elapsed, [1/6, 1/2, 5/6])
+        if np.min(np.diff(centers)) < 8.:
+            return trace, []
+        distances = np.abs(elapsed-centers[:, None])
+        train = trace[distances.min(axis=0) >= 3.]
+        held = [trace[d <= 2.] for d in distances]
+        return train, [block for block in held if len(block) >= MIN_BLOCK_OBSERVATIONS]
     phase = np.remainder(elapsed, PERIOD_S)
     train_mask = ((phase <= BLOCK_LO_S-GUARD_S) | (phase >= BLOCK_HI_S+GUARD_S))
     use = ((phase >= BLOCK_LO_S) & (phase <= BLOCK_HI_S))
@@ -31,38 +45,70 @@ def split_trace(values):
     return trace[train_mask], [block for block in held if len(block) >= MIN_BLOCK_OBSERVATIONS]
 
 
-def local_jitter_hz(block, bin_spacing):
+def local_jitter_hz(block, bin_spacing, *, window_s=None):
     """Estimate high-frequency ridge scatter, not smooth curvature or bias.
 
     Standard deviation of [1,-2,1] differences for independent errors is
     sqrt(6)*sigma. Overlapping STFT windows correlate samples, so this is a
     noise proxy, not a statistical standard error. Keep a sub-bin floor.
     """
-    dt = np.diff(block[:,0])
-    adjacent = np.isclose(dt[:-1], dt[1:], rtol=1e-6,atol=1e-5) & (dt[:-1] <= .55)
-    differences = np.diff(block[:,1],n=2)[adjacent]
+    if window_s is not None:
+        # The .25 s field hop produces highly correlated frames. Estimate
+        # scatter from equally spaced triples whose Hann windows do not
+        # overlap. Each value is an actual peak, never an interpolated gap.
+        t = block[:, 0]-block[0, 0]
+        left, middle = np.where(t[None, :]-t[:, None] >= window_s-1.e-7)
+        end = 2*t[middle]-t[left]
+        right = np.searchsorted(t, end-1.e-7).clip(max=len(t)-1)
+        valid = np.abs(t[right]-end) < 1.e-7
+        differences = (block[left, 1]-2*block[middle, 1]+block[right, 1])[valid]
+    else:  # Reproduce the frozen two-second benchmark profile.
+        dt = np.diff(block[:,0])
+        adjacent = np.isclose(dt[:-1], dt[1:], rtol=1e-6,atol=1e-5) & (dt[:-1] <= .55)
+        differences = np.diff(block[:,1],n=2)[adjacent]
     jitter = 0.
     if len(differences) >= 3:
         jitter = 1.4826*np.median(abs(differences-np.median(differences)))/np.sqrt(6)
     return max(float(bin_spacing*BIN_FLOOR_FRACTION),float(jitter))
 
 
-def check_locked_hypothesis(winner, tracks, train, held, sound_speed, bin_spacing):
+def check_locked_hypothesis(winner, tracks, train, held, sound_speed, bin_spacing, *,
+                            atmosphere=None, window_s=None, max_rmse_hz=None):
     """Never refit the clock/location/frequencies against withheld samples."""
     pair = winner.flight_pair.split("|")
+    if len(pair) != len(train) or len(pair) != len(held):
+        raise ValueError("Expected one training trace and one set of withheld blocks per event")
     table = {track.flight_id:track for track in tracks}
     pos = winner[["x_m","y_m","z_m"]].to_numpy(float)
     clock = float(winner.clock_offset_s)
     reports = []
     reasons = []
-    for i,(track_id,training,blocks) in enumerate(zip(pair,train,held),1):
+    for i,(track_id,training,blocks) in enumerate(zip(pair,train,held,strict=True),1):
         details = {"event":i,"fitted_observations":len(training),"blocks":[]}
         reports.append(details)
         if len(training) < MIN_TRAIN_OBSERVATIONS or len(blocks) < MIN_HELDOUT_BLOCKS:
             reasons.append(f"Event {i} lacks enough guarded corroboration blocks")
             continue
-        curve = forward_curve(table[track_id],pos,sound_speed,step_s=.25)
+        curve = forward_curve(table[track_id],pos,sound_speed,step_s=.25,atmosphere=atmosphere)
         f0 = float(winner[f"event_{i}_source_hz"])
+        if window_s is not None:
+            # A smooth pitch can be resolved much more accurately than a bin.
+            # Veto a physical match that is substantially worse than a simple
+            # straight flight fitted to the same training frames, with no
+            # reference to the archive or to any of the verification blocks.
+            t, hz = training.T
+            reference = fit_ideal_trace(t, hz, (80., 2000., np.median(hz), np.median(t)), sound_speed)
+            predicted = f0*np.interp(t+clock, curve.arrival_s, curve.ratio)
+            fit_error = float(np.sqrt(np.mean((hz-predicted)**2)))
+            # Allow twice the free fit's RMS error, plus a separate sub-bin
+            # resolution floor in quadrature. This is a model check, not a CI.
+            limit = float(np.hypot(bin_spacing*BIN_FLOOR_FRACTION,
+                                   MAX_SHAPE_RMSE_RATIO*reference["rmse_hz"]))
+            details.update(training_rmse_hz=fit_error, audio_only_rmse_hz=reference["rmse_hz"],
+                           shape_error_limit_hz=limit)
+            if not reference["success"] or fit_error > limit:
+                reasons.append(f"Event {i} does not explain the measured pitch as closely as its audio-only fit")
+        errors = []
         for block in blocks:
             ts = block[:,0]+clock
             covered = bool(ts[0] >= curve.arrival_s[0] and ts[-1] <= curve.arrival_s[-1])
@@ -71,14 +117,25 @@ def check_locked_hypothesis(winner, tracks, train, held, sound_speed, bin_spacin
             if covered:
                 ratio = np.interp(ts,curve.arrival_s,curve.ratio)
                 delta = block[:,1]-f0*ratio
-                scale = local_jitter_hz(block,bin_spacing)
+                errors.extend(delta)
+                scale = local_jitter_hz(block, bin_spacing, window_s=window_s)
                 residual = float(np.median(abs(delta)))
+                passes = residual/scale <= MAX_NOISE_MULTIPLIER
+                if max_rmse_hz is not None:
+                    passes &= residual <= max_rmse_hz
                 row.update({"median_absolute_error_hz":residual,"local_jitter_floor_hz":scale,
                             "signed_median_error_hz":float(np.median(delta)),
-                            "error_to_jitter":residual/scale,"passes":bool(residual/scale <= MAX_NOISE_MULTIPLIER)})
+                            "error_to_jitter":residual/scale,"passes":bool(passes)})
             details["blocks"].append(row)
         fraction = sum(row["passes"] for row in details["blocks"])/len(blocks)
         details["passing_fraction"] = fraction
+        if max_rmse_hz is not None:
+            if not all(row["covered"] for row in details["blocks"]):
+                reasons.append(f"Event {i} lacks track coverage for all withheld blocks")
+            elif errors:
+                details["heldout_rmse_hz"] = float(np.sqrt(np.mean(np.square(errors))))
+                if details["heldout_rmse_hz"] > max_rmse_hz:
+                    reasons.append(f"Event {i} exceeds the absolute RMSE limit on withheld audio")
         if fraction < MIN_PASS_FRACTION:
             reasons.append(f"Event {i} failed locked predictions on withheld audio ({fraction:.0%} blocks passed)")
     return reports,reasons

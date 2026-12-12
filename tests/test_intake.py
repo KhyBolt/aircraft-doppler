@@ -33,8 +33,9 @@ def peak(signal, rate):
     return frequencies[np.argmax(abs(np.fft.rfft(signal)))]
 
 
-def invoke(*args):
+def invoke(*args, terminal=False):
     stdout = io.StringIO()
+    stdout.isatty = lambda: terminal
     stderr = io.StringIO()
     with patch("sys.argv", ["aircraft-doppler", *map(str, args)]):
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
@@ -43,6 +44,30 @@ def invoke(*args):
             except SystemExit as error:
                 status = error.code
     return status, stdout.getvalue(), stderr.getvalue()
+
+
+class LocationSummaryTests(unittest.TestCase):
+    def test_terminal_hides_unverified_coordinates_and_redirects_preserve_json(self):
+        report = {"status": "abstained", "diagnostic_candidate": {"lat_lon": [1.23456, 2.34567]},
+                  "ridges_detected": 1, "track_segments": 32,
+                  "abstention_reasons": ["Only one pass held up."], "flight_data": {}}
+        with patch("aircraft_doppler.intake.locate_recording", return_value=report):
+            args = ["locate", "--audio", "a.wav", "--start-utc", "2024-04-07T16:34:18Z",
+                    "--area-center", "0", "0", "0", "--output", "test"]
+            code, message, _ = invoke(*args, terminal=True)
+            self.assertEqual(code, 2)
+            self.assertIn("No verified location", message)
+            self.assertIn("Only one pass", message)
+            self.assertNotIn("1.23456", message)
+            self.assertIn("result-map.html", message)
+            self.assertEqual(json.loads(invoke(*args, "--json", terminal=True)[1]), report)
+            self.assertEqual(json.loads(invoke(*args)[1]), report)
+            report.update(status="supported_under_model", estimated_lat_lon=[-1.234566, 2.345674],
+                          estimated_audio_start_utc="2024-04-07T16:34:19+00:00", abstention_reasons=[])
+            code, message, _ = invoke(*args, terminal=True)
+            self.assertEqual(code, 0)
+            self.assertIn("-1.23457, 2.34567", message)
+            self.assertIn("16:34:19", message)
 
 
 class AudioIntakeTests(unittest.TestCase):
@@ -70,6 +95,26 @@ class AudioIntakeTests(unittest.TestCase):
             decoder.assert_not_called()
         self.assertEqual(rate, 2000)
         self.assertAlmostEqual(peak(signal, rate), 260, delta=1)
+
+    def test_long_stereo_resampling_preserves_phase_at_block_boundaries(self):
+        from scipy.signal import resample_poly
+        # Non-integer rate conversion and an incomplete final block.
+        rng = np.random.default_rng(92)
+        samples = rng.integers(-20000, 20000, (2_102_643, 2), dtype=np.int16)
+        wavfile.write(self.stereo, 44100, samples)
+        rate, signal, duration = read_audio(self.stereo, channel=1, include_duration=True)
+        self.assertEqual((rate, duration), (2000, len(samples)/44100))
+        np.testing.assert_allclose(signal, resample_poly(samples[:, 1]/32768., 20, 441),
+                                   atol=1e-12, rtol=1e-12)
+
+    def test_media_wheel_can_supply_decoder_without_a_system_ffmpeg(self):
+        from types import SimpleNamespace
+        from aircraft_doppler.audio import _ffmpeg
+        helper = SimpleNamespace(get_ffmpeg_exe=lambda: "packaged-ffmpeg")
+        with patch("shutil.which", return_value=None), patch.dict("sys.modules", {"imageio_ffmpeg": helper}):
+            self.assertEqual(_ffmpeg(), "packaged-ffmpeg")
+        with patch("shutil.which", return_value="system-ffmpeg"):
+            self.assertEqual(_ffmpeg(), "system-ffmpeg")
 
     def test_mp3_channel_and_compressed_wav(self):
         mp3 = self.root / "stereo.mp3"
@@ -114,6 +159,25 @@ class AudioIntakeTests(unittest.TestCase):
 
 
 class RecordingIntakeTests(unittest.TestCase):
+    def test_velocity_aids_quantized_positions_but_cannot_replace_geometry(self):
+        from aircraft_doppler.intake import _adjust_positions
+
+        t = np.arange(40.)*4
+        speed = np.array([70., -13., 1.])
+        truth = np.array([132., 450., 670.]) + t[:, None]*speed
+        raw = truth.copy()
+        raw[:, 2] = np.round(raw[:, 2]/7.62)*7.62
+        raw[:, 0] += 3*(-1.)**np.arange(len(t))
+        measured = np.tile(speed, (len(t), 1))
+        adjusted, count = _adjust_positions(t, raw, measured)
+        self.assertEqual(count, len(t)-1)
+        self.assertLess(np.linalg.norm(adjusted-truth), .3*np.linalg.norm(raw-truth))
+        np.testing.assert_allclose(adjusted.mean(axis=0), raw.mean(axis=0), atol=1e-8)
+        for rejected in (None, -measured, np.full_like(raw, np.nan)):
+            result, count = _adjust_positions(t, raw, rejected)
+            self.assertEqual(count, 0)
+            np.testing.assert_array_equal(result, raw)
+
     def test_utc_requires_timezone_and_normalizes_offset(self):
         with self.assertRaisesRegex(ValueError, "include a timezone"):
             _utc("2024-04-07T16:34:18")
@@ -190,6 +254,9 @@ class RecordingIntakeTests(unittest.TestCase):
                     data = map_data(out/"result-map.html")
                     self.assertEqual(result["status"], public_status)
                     self.assertEqual(result["outcome"], outcome)
+                    if public_status == "timed_out":
+                        self.assertIn("--max-seconds", result["guidance"])
+                        self.assertEqual(data["guidance"], result["guidance"])
                     self.assertEqual(exit_code, 0 if public_status == "supported_under_model" else 2)
                     candidate = result["diagnostic_candidate"]
                     self.assertEqual(candidate["status"], candidate_status)
@@ -238,6 +305,7 @@ class RecordingIntakeTests(unittest.TestCase):
             self.assertEqual(report["outcome"], "candidate_found")
             self.assertEqual(report["ridges_detected"], 1)
             self.assertEqual(report["audio_audit"]["selected"], [proposal])
+            self.assertIn("same spot", report["guidance"])
             self.assertIsNotNone(report["diagnostic_candidate"])
             self.assertFalse(any(key.startswith("estimated_") for key in report))
 
@@ -394,6 +462,13 @@ class TwoClipIntakeTests(unittest.TestCase):
 
     def test_locate_rejects_invalid_clip_options_and_bounds(self):
         cases = [(("--clip-gap-s", 3), "--clip-gap-s requires --second-audio"),
+                 (("--second-start-utc", "2024-04-07T16:35:18Z"), "--second-start-utc requires --second-audio"),
+                 (("--second-audio", self.second, "--second-start-utc", "2024-04-07T16:35:18"),
+                  "--second-start-utc must include a timezone"),
+                 (("--second-audio", self.second, "--second-start-utc", "2024-04-07T16:33:18Z"),
+                  "--second-start-utc must be later"),
+                 (("--second-audio", self.second, "--second-start-utc", "2024-04-07T16:35:18Z", "--clip-gap-s", 60),
+                  "not allowed with argument"),
                  (("--second-audio", self.second), "positive, finite --clip-gap-s")]
         cases.extend((("--second-audio", self.second, "--clip-gap-s", gap), "positive, finite --clip-gap-s")
                      for gap in (0, -1, "nan", "inf"))
@@ -429,6 +504,14 @@ class TwoClipIntakeTests(unittest.TestCase):
         self.assertEqual(report["recording_duration_s"], first_duration + 3)
         self.assertEqual(report["outcome"], "no_supported_ridge")
 
+        code, stdout, stderr = self.locate("timestamps", *options, "--second-start-utc",
+                                          "2024-04-08T02:35:18.125+10:00")
+        self.assertEqual((code, stderr), (2, ""))
+        report = json.loads(stdout)
+        self.assertEqual(report["clip_start_gap_s"], 60.125)
+        self.assertEqual(report["recording_duration_s"], first_duration + 3)
+        self.assertEqual(report["recording_span_s"], 63.125)
+
     def test_locate_shifts_independent_ridges_and_fits_one_clock_within_custom_bounds(self):
         gap = 91.25
         clock = 3
@@ -456,11 +539,11 @@ class TwoClipIntakeTests(unittest.TestCase):
 
         def detect(spec, sound_speed, *, max_events):
             self.assertEqual(max_events, 1)
-            self.assertEqual(spec.t[0], 1.)
+            self.assertEqual(spec.t[0], .5)
             dominant = spec.f[np.argmax(spec.power.mean(axis=1))]
-            if dominant == 120 and spec.t[-1] == 44.:
+            if dominant == 120 and spec.t[-1] == 44.5:
                 return detections[0]
-            self.assertEqual((dominant, spec.t[-1]), (220, 47.))
+            self.assertEqual((dominant, spec.t[-1]), (220, 47.5))
             return detections[1]
 
         options = ("--second-audio", self.second, "--channel", 1, "--area-width-km", 1)

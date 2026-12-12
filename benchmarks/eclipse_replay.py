@@ -14,7 +14,8 @@ from aircraft_doppler.audio import make_spectrogram, read_audio
 from aircraft_doppler.benchmark import STFT_SETTINGS, XYZ, _write_json
 from aircraft_doppler.corroboration import check_locked_hypothesis, split_trace
 from aircraft_doppler.detection import (
-    FIELD_BANDS_HZ, InsufficientEvidence, detect_field_events, detect_two_events_among_distractors,
+    InsufficientEvidence, _characterize_peak, _find_tonal_peaks,
+    detect_two_events_among_distractors, select_disjoint,
 )
 from aircraft_doppler.physics import Track, geodetic_to_ecef
 from aircraft_doppler.result_map import diagnostic_candidate, great_circle_m, read_scored_grids, write_result_map
@@ -40,6 +41,39 @@ ARMS = {
     "wrong-audio": (1800, 300, 0),
 }
 APRIL_7_START = datetime.fromisoformat("2024-04-07T16:34:18+00:00").timestamp()
+
+
+FIELD_BANDS_HZ = ((60, 200), (150, 350), (275, 450))
+
+
+def detect_legacy_field_events(spec, sound_speed_mps=343.0, *, edge_aware=True, max_events=2):
+    """Frozen volume-peak detector for this historical replay."""
+    proposals, rejected = [], []
+    for low, high in FIELD_BANDS_HZ:
+        f, audio_db, evidence, dt, peaks = _find_tonal_peaks(spec, low, high)
+        windows = [(int(peak), 32) for peak in peaks]
+        if edge_aware:
+            for half_window in (12, 20, 32):
+                edge_offset = round(half_window / dt)
+                if 2 * edge_offset + 1 < len(spec.t):
+                    windows.extend(((edge_offset, half_window), (len(spec.t) - 1 - edge_offset, half_window)))
+        for peak, half_window in dict.fromkeys(windows):
+            band = {"band_hz": [low, high], "center_audio_s": float(spec.t[peak]), "half_window_s": half_window}
+            try:
+                event, diag = _characterize_peak(spec, audio_db, evidence, f, dt, peak,
+                                                 sound_speed_mps, half_window_s=half_window)
+            except InsufficientEvidence as error:
+                rejected.append({**band, "reason": str(error)})
+                continue
+            fit = diag["initial_ideal_fit"]
+            quality = diag["supported_fraction"] * diag["drop_hz"] / (fit["f0_hz"] * (1 + fit["rmse_hz"]))
+            proposals.append((event, {**diag, **band, "method": "single_tone", "audio_quality": quality}))
+    selected = select_disjoint(proposals, max_events)
+    return [event for event, _ in selected], {
+        "selected": [diag for _, diag in selected],
+        "supported_proposals": [diag for _, diag in proposals],
+        "rejected": rejected,
+    }
 
 
 def to_geographic(xyz):
@@ -185,7 +219,7 @@ def infer(audio, adsb, arm, output, budget_s, detector, final_spacing_m):
         report["v04_detector"] = {"status": "two_ridges", "audit": legacy_audit}
     except InsufficientEvidence as error:
         report["v04_detector"] = {"status": "abstained", "reason": str(error), "audit": getattr(error, "audit", {})}
-    events, report["field_detector"] = detect_field_events(spec, edge_aware=detector == "edge-aware")
+    events, report["field_detector"] = detect_legacy_field_events(spec, edge_aware=detector == "edge-aware")
     hz_bin = float(np.median(np.diff(spec.f)))
     report["ridges_selected"] = len(events)
     _write_json(output / "ridges.json", [asdict(event) for event in events])

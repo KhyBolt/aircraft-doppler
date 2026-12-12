@@ -4,10 +4,70 @@ import numpy as np
 import pandas as pd
 from aircraft_doppler.corroboration import split_trace, local_jitter_hz, check_locked_hypothesis
 from aircraft_doppler.physics import Track, forward_curve
-from aircraft_doppler.wide import _trace_loss
+from aircraft_doppler.matching import _trace_loss
 
 
 class GuardedCorroborationTests(unittest.TestCase):
+    def test_short_sweeps_have_three_separate_blocks_selected_without_pitch(self):
+        t = np.arange(0., 36., .25)
+        t = t[(t < 23.) | (t > 29.)]
+        trace = np.column_stack((t, 129.-t))
+        self.assertLess(len(split_trace(trace)[1]), 3)
+        train, blocks = split_trace(trace, field=True)
+        self.assertEqual(len(blocks), 3)
+        self.assertGreaterEqual(len(train), 32)
+        for block in blocks:
+            self.assertGreaterEqual(len(block), 5)
+            self.assertGreaterEqual(abs(block[:, 0, None]-train[:, 0]).min(), 1.)
+        arbitrary = np.column_stack((t+1477.242, np.cos(t)))
+        shifted, _ = split_trace(arbitrary, field=True)
+        np.testing.assert_allclose(shifted[:, 0]-1477.242, train[:, 0])
+        # Too short to hold independent windows or too sparse to fit.
+        for q in (trace[:50], trace[::5]):
+            train, blocks = split_trace(q, field=True)
+            self.assertTrue(len(blocks) < 3 or len(train) < 32)
+
+    def test_field_scatter_uses_measured_nonoverlapping_samples(self):
+        t = np.arange(0, 4.01, .25)
+        block = np.column_stack((t, 118.-2*t))
+        self.assertEqual(local_jitter_hz(block, 1., window_s=1.), .125)
+        # A smoother that correlates adjacent frames can make their second
+        # differences tiny. The field estimate samples at least a second apart.
+        block[:, 1] += .7*np.sin(2*np.pi*t/3.)
+        self.assertGreater(local_jitter_hz(block, 1., window_s=1.), .4)
+        self.assertEqual(local_jitter_hz(block[:6], 1., window_s=1.), .125)
+
+    def test_clean_tone_rejects_systematic_bias_even_inside_noise_floor(self):
+        t = np.arange(-60., 61., 2.)
+        tr = Track("a", t, np.column_stack((85*t, 1600.+0*t, 1100.+0*t)))
+        curve = forward_curve(tr, (0., 0., 0.))
+        frames = np.arange(-35., 40., .25)
+        pitch = np.interp(frames, curve.arrival_s, curve.ratio)*120
+        training, blocks = split_trace(np.column_stack((frames, pitch)))
+        win = pd.Series(dict(x_m=0., y_m=0., z_m=0., flight_pair="a", clock_offset_s=0.,
+                             event_1_source_hz=120.25))
+        report, reasons = check_locked_hypothesis(
+            win, [tr], [training], [blocks], 343., 1., window_s=1., max_rmse_hz=.85)
+        self.assertEqual(report[0]["passing_fraction"], 1.)
+        self.assertTrue(any("audio-only" in msg for msg in reasons))
+
+    def test_noisy_blocks_do_not_make_an_arbitrary_match_pass(self):
+        t = np.arange(-60., 61., 2.)
+        tr = Track("a", t, np.column_stack((85*t, 1600.+0*t, 1100.+0*t)))
+        curve = forward_curve(tr, (0., 0., 0.))
+        frames = np.arange(-35., 40., .25)
+        training, blocks = split_trace(np.column_stack(
+            (frames, np.interp(frames, curve.arrival_s, curve.ratio)*120)))
+        rng = np.random.default_rng(12008)
+        for block in blocks:
+            block[:, 1] += rng.normal(0, 2., len(block))
+        win = pd.Series(dict(x_m=0., y_m=0., z_m=0., flight_pair="a", clock_offset_s=0.,
+                             event_1_source_hz=120.))
+        report, reasons = check_locked_hypothesis(
+            win, [tr], [training], [blocks], 343., 1., window_s=1., max_rmse_hz=.85)
+        self.assertGreater(report[0]["heldout_rmse_hz"], .85)
+        self.assertTrue(any("absolute RMSE" in msg for msg in reasons))
+
     def test_full_hann_guard_and_block_counts(self):
         t = 173.25 + np.arange(128)/2
         train, blocks = split_trace(np.column_stack((t, 100+.01*t)))
@@ -46,6 +106,8 @@ class GuardedCorroborationTests(unittest.TestCase):
                              event_1_source_hz=sources[0],event_2_source_hz=sources[1]))
         _, reasons = check_locked_hypothesis(win, tracks, train, held, 343., .5)
         self.assertFalse(reasons)
+        with self.assertRaisesRegex(ValueError, "per event"):
+            check_locked_hypothesis(win, tracks, train, held[:1], 343., .5)
         for block in held[1]:
             block[:,1] += .7
         diagnostics,reasons = check_locked_hypothesis(win, tracks, train, held, 343., .5)

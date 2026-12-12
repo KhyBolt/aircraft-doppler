@@ -3,7 +3,9 @@ from datetime import datetime, timezone
 from io import BytesIO
 import json
 import math
+from pathlib import Path
 import re
+import tempfile
 from time import perf_counter
 import unittest
 from unittest.mock import patch
@@ -13,6 +15,7 @@ from urllib.parse import parse_qs, urlparse
 import numpy as np
 
 from aircraft_doppler import archive
+from aircraft_doppler.io import load_tracks
 from aircraft_doppler.physics import geodetic_to_ecef
 
 
@@ -25,9 +28,9 @@ def parsed_limits(query):
 
 
 def sample(offset=0, *, aircraft="abcdef", lon=0., altitude=4000., flags=0,
-           db_flags=0, provider="adsb.lol", source="adsb_icao"):
+           db_flags=0, provider="adsb.lol", source="adsb_icao", motion=(None, None, None)):
     return [aircraft, str(round(1000*(UTC + offset))), 0.005, lon, altitude, flags,
-            db_flags, provider, source]
+            db_flags, provider, source, *motion]
 
 
 def response(rows, **payload):
@@ -52,7 +55,7 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(parsed_limits(q), [int(UTC*1000), int((UTC + 180)*1000)])
         self.assertIn("date = toDate('2024-04-07')", q)
         self.assertIn("FROM planes_mercator ", q)
-        self.assertIn("data_source = 'adsb.lol' AND source = 'adsb_icao'", q)
+        self.assertIn("data_source IN ('adsb.lol', '') AND source = 'adsb_icao'", q)
         self.assertIn("bitAnd(dbFlags, 13) = 0", q)
         self.assertIn("mortonEncode", q)
         self.assertIn(" geometric_altitude,", q)
@@ -63,6 +66,22 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(audit["height_datum"], "WGS84 ellipsoid")
         self.assertEqual(audit["interval_utc"], ["2024-04-07T00:00:00+00:00", "2024-04-07T00:03:00+00:00"])
         np.testing.assert_allclose(tracks[0].xyz[0], geodetic_to_ecef(.005, 0, 1219.2))
+
+    def test_legacy_unlabelled_rows_only_on_unambiguous_archive_days(self):
+        # The original index combined adsb.lol and monthly first-day samples.
+        for day, allowed in (("2024-04-07", True), ("2023-11-30", True),
+                             ("2024-04-01", False), ("2024-04-21", False),
+                             ("2026-05-17", False)):
+            start = datetime.fromisoformat(day).replace(tzinfo=timezone.utc).timestamp()
+            rows = [sample(start - UTC + i, provider=provider, aircraft=icao, lon=i*.0002)
+                    for provider, icao in (("", "aaaaaa"), ("adsb.lol", "bbbbbb"),
+                                           ("adsbexchange", "cccccc"), ("airplanes.live", "dddddd"))
+                    for i in range(0, 14, 2)]
+            with self.subTest(day=day), patch.object(archive, "_fetch", return_value=rows) as fetch:
+                tracks, audit = self.fetch(start=start, end=start+20)
+                self.assertEqual(len(tracks), 2 if allowed else 1)
+                self.assertEqual("IN ('adsb.lol', '')" in fetch.call_args.args[0], allowed)
+                self.assertEqual(audit["legacy_untagged_rows"], 7 if allowed else 0)
 
     def test_splits_gaps_legs_and_conflicts_and_never_uses_missing_height(self):
         rows = ([sample(i, lon=.0003*i) for i in range(0, 13, 2)]
@@ -96,6 +115,51 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(len(tracks), 1)
         self.assertEqual(audit["non_subsonic_segments"], 1)
         self.assertEqual(audit["short_segments"], 1)
+
+    def test_sparse_samples_require_matching_velocity_at_both_endpoints(self):
+        east = (140., 90., 0.)
+
+        def row(t, **kwargs):
+            return sample(t, lon=140*1852/3600*t/111319.49, **kwargs)
+
+        for gap, extra, accepted in [
+            (20., {"motion": east}, True),
+            (20.01, {"motion": east}, False),
+            (16., {}, False),
+            (19., {"motion": (140., 270., 0.)}, False),
+            (19., {"motion": (130., 90., 0.)}, False),
+            (19., {"motion": east, "flags": 2}, False),
+            (19., {"motion": east, "altitude": 4500.}, False),
+        ]:
+            rows = [row(t, motion=east) for t in (0, 4, 8, 12)]
+            rows.append(row(12+gap, **extra))
+            rows.extend(row(12+gap+t, motion=east) for t in (4, 8, 12))
+            with self.subTest(gap=gap, extra=extra), patch.object(archive, "_fetch", return_value=rows):
+                tracks, audit = self.fetch()
+                self.assertEqual(len(tracks), 1 if accepted else 2)
+                # Observations in the gap must never be fabricated.
+                self.assertEqual(sum(len(track.t) for track in tracks), 8)
+                self.assertEqual(audit["motion_checked_intervals"], int(accepted))
+                self.assertEqual(len({t.aircraft_id for t in tracks}), 1)
+
+    def test_reusable_download_retains_motion_checks_without_exposing_addresses(self):
+        rows = [sample(t, lon=140*1852/3600*t/111319.49, motion=(140., 90., 0.))
+                for t in range(0, 121, 20)]
+        with tempfile.TemporaryDirectory() as folder, patch.object(archive, "_fetch", return_value=rows):
+            dest = Path(folder) / "regional.csv"
+            original, _ = archive.fetch_regional_tracks(CENTER, 10, UTC, UTC + 180, save_csv=dest)
+            self.assertNotIn("abcdef", dest.read_text())
+            replay, = load_tracks(dest)
+            self.assertEqual(replay.aircraft_id, original[0].aircraft_id)
+            np.testing.assert_allclose(replay.xyz, original[0].xyz, atol=1e-7)
+            np.testing.assert_array_equal(replay.t, original[0].t)
+            np.testing.assert_array_equal(replay.observed_velocity, original[0].observed_velocity)
+            np.testing.assert_allclose(replay.observed_velocity[0], [0., 140*1852/3600, 0.], atol=.01)
+            dest.write_text(dest.read_text().replace(",90.0,", ",270.0,"))
+            with self.assertRaisesRegex(ValueError, "gap"):
+                load_tracks(dest)
+            with self.assertRaises(FileExistsError):
+                archive.fetch_regional_tracks(CENTER, 10, UTC, UTC + 180, save_csv=dest)
 
     def test_midnight_and_dateline_coverage_and_empty_archive_receipt(self):
         with patch.object(archive, "_fetch", return_value=[]) as fetch:

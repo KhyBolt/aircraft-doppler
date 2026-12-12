@@ -8,11 +8,71 @@ import pandas as pd
 from numpy.testing import assert_allclose
 from aircraft_doppler.physics import Track, forward_curve
 from aircraft_doppler.search import Event
-from aircraft_doppler.wide import (CLOCKS, Profile, _trace_loss, _minima, _modes, BudgetExceeded, _deadline_check,
-                                   _best_fit, _score_stage, evaluate, infer, run)
+from aircraft_doppler.matching import CLOCKS, Profile, _trace_loss, _minima, BudgetExceeded, _deadline_check
+from aircraft_doppler.wide import _modes, _best_fit, _score_stage, evaluate, infer, run
 
 
 class WideSyntheticTests(unittest.TestCase):
+    def test_parallel_scoring_preserves_order_counts_and_overlapping_stages(self):
+        t = np.arange(80.)
+        flight = Track("test", t, np.column_stack((70*t, 8*t, 925+0*t)))
+        obs = [(s, 118.-s*.34) for s in np.arange(10, 55.1, .5)]
+        event = Event((10., 55.), 27., (85., 130., .2), trace_points=obs)
+        serial, parallel = (Profile([flight], [event], clock_half_s=2, field=True) for _ in range(2))
+        with tempfile.TemporaryDirectory() as tmp, parallel.pool(2) as pool:
+            for i in (0, 10):
+                points = [(x, -100, 0) for x in range(i, i+40)]
+                expected = serial.table(points)
+                actual = _score_stage(parallel, points, Path(tmp), 25, pool)
+                pd.testing.assert_frame_equal(expected, actual)
+                self.assertEqual(serial.audit, parallel.audit)
+        self.assertEqual(len(parallel.cache), 50)
+
+    def test_field_clock_search_matches_exhaustive_fits_with_gaps_and_decoys(self):
+        rng = np.random.default_rng(83704)
+        here = (225, -150, 0)
+        tracks, events, training = [], [], []
+        for i, start in enumerate((0., 108.242, 231.)):
+            times = start + np.arange(-24., 81., 2.)
+            for j in range(4):
+                p = np.column_stack((np.full_like(times, 880 + j*12),
+                                    (90 + i)*(times-start-24), np.full_like(times, 925 + j*38)))
+                tracks.append(Track(f"segment-{i}-{j}", times, p, aircraft_id=f"plane-{i}-{j}"))
+            curve = forward_curve(tracks[-1], here)
+            t = start + np.arange(1., 56., .5)
+            f = (117+i)*np.interp(t+2.375, curve.arrival_s, curve.ratio)
+            obs = np.column_stack((t, f+rng.normal(0, .03, len(t))))
+            training.append(obs[8:-8:3])
+            events.append(Event((t[0], t[-1]), t[53], (110, 124, .2), trace_points=obs.tolist()))
+        field = Profile(tracks, events, clock_half_s=6, trace_override=training, field=True)
+        grid = np.arange(-6., 6.125, .125)
+        for pos in (here, (0, 0, 0), (1500, -900, 0)):
+            choices = {}
+            for i, event in enumerate(events):
+                for track in tracks[4*i:4*i+4]:
+                    curve = forward_curve(track, pos)
+                    choices[track.flight_id] = _trace_loss(
+                        (curve.arrival_s, curve.ratio), training[i], event.f0_hz[:2], grid, event.window_s)[0]
+            expected = {}
+            for a, sa in choices.items():
+                for b, sb in choices.items():
+                    if a.split("-")[1] < b.split("-")[1]:
+                        total = (sa + sb)/2
+                        expected[a+"|"+b] = (total.min(), grid[np.argmin(total)])
+            best = min(value[0] for value in expected.values())
+            observed = {r.flight_pair: (r.loss_hz2, r.clock_offset_s)
+                        for r in field.table([pos]).itertuples()}
+            self.assertTrue(observed)
+            for key, value in expected.items():
+                if value[0] <= best + 2:
+                    assert_allclose(observed[key], value, atol=1e-9)
+
+    def test_partial_training_data_cannot_drop_an_event(self):
+        obs = np.array([[1., 100.], [1.5, 99.5], [2., 99.], [3., 98.]])
+        event = Event((1., 3.), 2., (90., 110., .2), trace_points=obs.tolist())
+        with self.assertRaisesRegex(ValueError, "per event"):
+            Profile([], [event, event], trace_override=[obs], field=True)
+
     def test_pair_search_seeds_shared_subsecond_interval(self):
         observer = (0, 0, 0)
         tracks = []
@@ -28,6 +88,9 @@ class WideSyntheticTests(unittest.TestCase):
             events.append(Event((audio_times[0], audio_times[-1]), audio_times[26], (115, 125, .2),
                                 trace_points=np.column_stack((audio_times, frequencies)).tolist()))
         winner = Profile(tracks, events, clock_half_s=1).table([observer]).iloc[0]
+        fine = Profile(tracks, events, clock_half_s=1, field=True).table([observer]).iloc[0]
+        self.assertAlmostEqual(fine.loss_hz2, 0.)
+        self.assertAlmostEqual(fine.clock_offset_s, .5)
         self.assertEqual(winner.flight_pair, "pass-0|pass-1")
         self.assertAlmostEqual(winner.clock_offset_s, .5)
         self.assertAlmostEqual(winner.loss_hz2, 0)
@@ -37,6 +100,7 @@ class WideSyntheticTests(unittest.TestCase):
                           second.f0_hz, trace_points=shifted_trace.tolist())
         self.assertFalse(Profile(tracks, events[1:], clock_half_s=1).table([observer]).empty)
         self.assertTrue(Profile(tracks, events, clock_half_s=1).table([observer]).empty)
+        self.assertTrue(Profile(tracks, events, clock_half_s=1, field=True).table([observer]).empty)
 
     def test_global_clock_bounds_and_exact_frequency_profile(self):
         self.assertEqual(len(CLOCKS),161)
@@ -113,7 +177,7 @@ class WideSyntheticTests(unittest.TestCase):
         points = [(0,0,0), (25,0,0), (50,0,0)]
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            with patch("aircraft_doppler.wide._deadline_check", side_effect=[None,None,BudgetExceeded("limit")]):
+            with patch("aircraft_doppler.matching._deadline_check", side_effect=[None,None,BudgetExceeded("limit")]):
                 with self.assertRaises(BudgetExceeded):
                     _score_stage(profile, points, root, 25)
             table = pd.read_csv(root/"grid_25m.csv")

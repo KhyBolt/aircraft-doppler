@@ -169,14 +169,12 @@ function populate() {
     data.status === "archive_timeout" ? "Flight archive timed out" :
     data.status === "archive_unavailable" ? "Flight archive unavailable" :
     data.status === "archive_no_tracks" ? "No usable archived flight tracks" :
-    data.diagnostic_candidate ? "Best-fit candidate found" :
-    data.audio_ridges === 0 ? "No supported flyover ridge" : "No location candidate");
+    data.status === "weather_unavailable" ? "Weather data unavailable" :
+    data.audio_ridges === 0 ? "No usable flyover detected" : "No verified location");
   byId("assessment").classList.toggle("supported", data.accepted);
   setText("assessment-note", data.accepted
-    ? "Conditional on the supplied track catalogue and the model’s checks."
-    : data.diagnostic_candidate
-      ? "The lowest-residual sampled point is for inspection only. No receiver location was accepted."
-      : "No receiver location was accepted and no finite sampled estimate is available.");
+    ? "Two passes fit the available flight tracks at this point. Gaps in flight history or recording conditions can still shift the estimate."
+    : data.guidance || "No recorder location could be verified.");
   for (const reason of data.reasons) {
     const li = document.createElement("li");
     li.textContent = reason;
@@ -187,7 +185,7 @@ function populate() {
   if (data.receiver) addDetail(details, "Supported by model", latLonText(data.receiver));
   if (data.diagnostic_candidate && !data.receiver) addDetail(details,
     data.diagnostic_candidate.status === "partial_fit_not_accepted"
-      ? "Estimated candidate · partial search, not accepted" : "Estimated candidate · not accepted",
+      ? "Unverified fit · partial search" : "Unverified fit",
     latLonText(data.diagnostic_candidate));
   if (data.published_reference) addDetail(details, "Published reference · not used in the estimate",
     latLonText(data.published_reference));
@@ -197,8 +195,15 @@ function populate() {
   byId("fit-markers").hidden = !data.published_reference;
   if (data.sampled_near_best_span_m) addDetail(details, "Near-best sampled span",
     data.sampled_near_best_span_m.map(value => value.toFixed(0) + " m").join(" east × ") + " north");
-  if (data.per_event_training_rmse_hz) addDetail(details, "Training RMSE by ridge",
+  if (data.fitted_start) addDetail(details, "Estimated recording start", data.fitted_start);
+  if (data.per_event_training_rmse_hz) addDetail(details, "Pitch error by pass (training RMSE)",
     data.per_event_training_rmse_hz.map(value => value.toFixed(3) + " Hz").join(" / "));
+  for (const pass of data.verification) {
+    if (!pass.blocks?.length) continue;
+    const n = pass.blocks.filter(block => block.passes).length;
+    const error = Number.isFinite(pass.heldout_rmse_hz) ? " · " + pass.heldout_rmse_hz.toFixed(3) + " Hz RMSE" : "";
+    addDetail(details, "Pass " + pass.event + " · withheld audio", n + " of " + pass.blocks.length + " blocks passed" + error);
+  }
 
   setText("boundary-note", "Dashed boundary · " + km(data.area_width_m) + " × " + km(data.area_width_m) + " km search area");
   setText("heat-note", data.grid.length
@@ -273,8 +278,15 @@ function populate() {
       ? "Supplied catalogue · " + data.catalogue_segments + " segments"
       : "No catalogue loaded");
   }
+  if (data.atmosphere?.status === "loaded") {
+    addDetail(provenance, "Wind and temperature", data.atmosphere.model + " · " + data.atmosphere.attribution);
+    addDetail(provenance, "Weather SHA-256", data.atmosphere.sha256);
+  } else if (data.atmosphere?.model === "still_air") {
+    addDetail(provenance, "Sound model", "Still air at " + data.atmosphere.sound_speed_mps + " m/s");
+  }
   for (const [source, hash] of Object.entries(data.fingerprints)) {
-    addDetail(provenance, source === "audio" ? "Audio SHA-256" : "Track catalogue SHA-256", hash);
+    const name = {audio: "Audio", second_audio: "Second recording"}[source] || "Track catalogue";
+    addDetail(provenance, name + " SHA-256", hash);
   }
 }
 function drawSoon() {
@@ -504,7 +516,7 @@ function draw() {
   if (data.receiver) {
     drawMarker(data.receiver, "Supported by model", "#a6efbd", "supported");
   } else {
-    drawMarker(data.diagnostic_candidate, "Estimated candidate · not accepted", "#ffd195", "diagnostic");
+    drawMarker(data.diagnostic_candidate, "Unverified fit", "#ffd195", "diagnostic");
   }
   drawScale();
 }

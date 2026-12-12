@@ -2,14 +2,34 @@ import argparse
 from dataclasses import asdict
 from pathlib import Path
 import json
+import os
 import sys
 from . import __version__
 from .artifacts import file_sha256 as sha256
 from .scenes import SCENES
 
 
+def _print_location(result, output):
+    if result["status"] == "supported_under_model":
+        lat, lon = result["estimated_lat_lon"]
+        print(f"Recorder estimate   {lat:.5f}, {lon:.5f}")
+        print(f"Fitted start time   {result['estimated_audio_start_utc']}")
+        print("Two flyovers support this estimate with the available flight tracks.")
+    else:
+        print("No verified location.")
+        for reason in result["abstention_reasons"]:
+            print(f"  - {reason}")
+        if result.get("guidance"):
+            print(result["guidance"])
+    if result["ridges_detected"] is not None:
+        print(f"Pitch traces   {result['ridges_detected']}    Flight segments   {result['track_segments']}")
+    if "saved_csv" in result["flight_data"]:
+        print(f"Offline tracks      {output / result['flight_data']['saved_csv']}")
+    print(f"Map and checks      {output / 'result-map.html'}")
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Experimental Doppler observer localization. Accuracy unvalidated on field recordings.")
+    parser = argparse.ArgumentParser(description="Estimate a stationary recorder's location from aircraft flyovers.")
     sub = parser.add_subparsers(dest="command",required=True)
     demo = sub.add_parser("demo",help="Run an independent synthetic two-flyover benchmark")
     demo.add_argument("--output",default="validation/demo")
@@ -45,10 +65,18 @@ def main():
     locate.add_argument("--audio", required=True, type=Path,
                         help="One local audio/video recording with two or more flyovers (PCM WAV or FFmpeg-readable)")
     locate.add_argument("--second-audio", type=Path, help="Optional later clip from the same stationary recorder if the flyovers are in separate files")
-    locate.add_argument("--clip-gap-s", type=float,
-                        help="Seconds from the first clip's start to the second clip's start")
-    locate.add_argument("--tracks", type=Path,
-                        help="Use this normalized civilian track CSV instead of fetching adsb.lol history")
+    timing = locate.add_mutually_exclusive_group()
+    timing.add_argument("--second-start-utc", help="Timestamp of the second file's first sample, with timezone")
+    timing.add_argument("--clip-gap-s", type=float,
+                        help="Seconds between the two clip starts, if you know the gap directly")
+    history = locate.add_mutually_exclusive_group()
+    history.add_argument("--tracks", type=Path,
+                         help="Read a regional flight CSV offline instead of fetching adsb.lol history")
+    history.add_argument("--save-tracks", action="store_true",
+                         help="Save the downloaded regional flights as tracks.csv in the output for offline reuse")
+    locate.add_argument("--weather", metavar="auto|FILE",
+                        help="Optional historical wind and temperature. 'auto' sends the rounded center and "
+                             "dates to Open-Meteo (noncommercial use). A saved weather.json works offline.")
     locate.add_argument("--start-utc", required=True,
                         help="Approximate UTC of the first decoded audio sample, with timezone")
     locate.add_argument("--time-radius-s", type=int, default=80, metavar="1..3600",
@@ -61,10 +89,14 @@ def main():
     locate.add_argument("--published-reference", type=float, nargs=2, metavar=("LAT", "LON"),
                         help="Optional deliberately published benchmark point, shown only on the result map")
     locate.add_argument("--channel", type=int, default=0, help="Zero-based channel in the first audio stream")
+    locate.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1), metavar="1..16",
+                        help="CPU processes to score locations (default up to 4). Use 1 on low-memory machines.")
     locate.add_argument("--max-seconds", type=int, default=120, choices=range(1, 541), metavar="1..540",
                         help="Cooperative search time budget in seconds")
     locate.add_argument("--output", type=Path, required=True,
                         help="New or empty directory for inference.json and result-map.html")
+    locate.add_argument("--json", action="store_true",
+                        help="Print the full report in a terminal. Piped output is always JSON.")
     run = sub.add_parser("search",help="Search supplied bounded candidates and normalized tracks")
     run.add_argument("--tracks",required=True)
     run.add_argument("--candidates",required=True)
@@ -128,10 +160,14 @@ def main():
                                       args.output, channel=args.channel, max_seconds=args.max_seconds,
                                       published_reference=args.published_reference, second_audio=args.second_audio,
                                       clip_gap_s=args.clip_gap_s, area_width_km=args.area_width_km,
-                                      time_radius_s=args.time_radius_s)
+                                      time_radius_s=args.time_radius_s, save_tracks=args.save_tracks,
+                                      weather=args.weather, workers=args.workers, second_start_utc=args.second_start_utc)
         except (OSError, ValueError) as error:
             parser.error(str(error))
-        print(json.dumps(result, indent=2, allow_nan=False))
+        if args.json or not sys.stdout.isatty():
+            print(json.dumps(result, indent=2, allow_nan=False))
+        else:
+            _print_location(result, args.output)
         return 0 if result["status"] == "supported_under_model" else 2
     elif args.command == "search":
         import numpy as np

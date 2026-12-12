@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import shutil
+import sys
 import tempfile
 import wave
 from zipfile import ZipFile
@@ -69,6 +70,9 @@ def stage(output):
     if not missing:
         return 0
 
+    if sys.stderr.isatty():
+        print("Downloading the example audio from Zenodo and checking its SHA-256 hashes…",
+              file=sys.stderr, flush=True)
     archive_file = RangeFile(ARCHIVE, TRANSFER_LIMIT)
     if archive_file.size != ARCHIVE_BYTES:
         raise ValueError("Unexpected Zenodo archive size")

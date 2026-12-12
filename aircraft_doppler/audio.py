@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 import math
+import shutil
 import subprocess
 import tempfile
 import numpy as np
@@ -37,24 +38,70 @@ class Spectrogram:
                                        bounds_error=False, fill_value=np.nan)
 
 
-def _decode_media(path):
-    """Decode the first audio stream without downmixing or changing its rate."""
-    with tempfile.TemporaryDirectory() as tmp:
-        out = Path(tmp) / "decoded.wav"
-        command = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-xerror",
-                   "-protocol_whitelist", "file", "-i", str(path.resolve()),
-                   "-map", "0:a:0", "-c:a", "pcm_f32le", str(out)]
-        try:
-            subprocess.run(command, check=True, stderr=subprocess.PIPE)
-        except FileNotFoundError as exc:
-            raise ValueError("FFmpeg is required to decode this media. Install ffmpeg or use a PCM WAV.") from exc
-        except subprocess.CalledProcessError as exc:
-            detail = exc.stderr.decode("utf-8", errors="replace").strip()
-            if "matches no streams" in detail or "does not match any streams" in detail:
-                raise ValueError(f"No audio stream in {path}") from exc
-            hint = detail.splitlines()[-1] if detail else "unknown decode error"
-            raise ValueError(f"FFmpeg could not decode the first audio stream in {path}: {hint}") from exc
-        return wavfile.read(out)
+def _ffmpeg() -> str:
+    """Prefer the system decoder, falling back to the optional media wheel."""
+    executable = shutil.which("ffmpeg")
+    if executable:
+        return executable
+    try:
+        from imageio_ffmpeg import get_ffmpeg_exe
+        return get_ffmpeg_exe()
+    except (ImportError, RuntimeError) as exc:
+        raise FileNotFoundError("No FFmpeg decoder available") from exc
+
+
+def _decode_media(path: Path, out: Path) -> None:
+    """Keep native channels and timing, including the final fractional frame."""
+    try:
+        subprocess.run([_ffmpeg(), "-nostdin", "-hide_banner", "-v", "error", "-xerror",
+                        "-protocol_whitelist", "file", "-i", str(path.resolve()), "-map", "0:a:0",
+                        "-c:a", "pcm_f32le", "-rf64", "auto", str(out)],
+                       check=True, stderr=subprocess.PIPE)
+    except FileNotFoundError as exc:
+        raise ValueError('Install ffmpeg or run python -m pip install ".[media]" for compressed audio/video.') from exc
+    except subprocess.CalledProcessError as exc:
+        detail = exc.stderr.decode("utf-8", errors="replace").strip()
+        if "matches no streams" in detail or "does not match any streams" in detail:
+            raise ValueError(f"No audio stream in {path}") from exc
+        hint = detail.splitlines()[-1] if detail else "unknown decode error"
+        raise ValueError(f"FFmpeg could not decode the first audio stream in {path}: {hint}") from exc
+
+
+def _resample(sr: int, x: np.ndarray, target_rate: int, channel: int) -> np.ndarray:
+    """Read one channel in bounded blocks aligned to the polyphase filter."""
+    if not len(x):
+        raise ValueError("Audio stream contains no samples")
+    if x.ndim == 1 and channel != 0:
+        raise ValueError("Only channel 0 exists in mono audio")
+    if x.ndim > 1:
+        if channel >= x.shape[1]:
+            raise ValueError("Audio channel out of range")
+        x = x[:, channel]
+    divisor = math.gcd(int(sr), int(target_rate))
+    up, down = int(target_rate)//divisor, int(sr)//divisor
+    result = np.empty((len(x)*up+down-1)//down)
+    block = max(1, 2_000_000//down)*down
+    # scipy.signal.resample_poly's default filter spans 10*max(up,down)
+    # samples on each side at the upsampled rate. Discard the overlap.
+    pad = 16*down if up != down else 0
+    for start in range(0, len(x), block):
+        left = max(0, start-pad)
+        chunk = x[left:start+block+pad].astype(float)
+        if np.issubdtype(x.dtype, np.integer):
+            info = np.iinfo(x.dtype)
+            if info.min == 0:
+                chunk -= (info.max+1)/2
+                chunk /= (info.max+1)/2
+            else:
+                chunk /= -info.min
+        if not np.all(np.isfinite(chunk)):
+            raise ValueError("Nonfinite audio")
+        if up != down:
+            chunk = resample_poly(chunk, up, down)
+        first = (start-left)//down*up
+        target = result[start//down*up:(start+block)//down*up]
+        target[:] = chunk[first:first+len(target)]
+    return result
 
 
 def read_audio(path, target_rate=2000, channel=0, *, include_duration=False):
@@ -66,45 +113,45 @@ def read_audio(path, target_rate=2000, channel=0, *, include_duration=False):
         raise ValueError("Audio channel must be a nonnegative integer")
     if not path.is_file():
         raise ValueError(f"Audio input file does not exist or is not a regular file: {path}")
+
+    def convert(sr, samples):
+        try:
+            signal = _resample(sr, samples, target_rate, channel)
+            if include_duration:
+                return target_rate, signal, len(samples)/sr
+            return target_rate, signal
+        finally:
+            # An exception can hold the array in its traceback. Windows needs
+            # this handle released before the temporary WAV can be removed.
+            if isinstance(samples, np.memmap):
+                samples._mmap.close()
+
     if path.suffix.lower() == ".wav":
         try:
-            sr, x = wavfile.read(path)
+            try:
+                decoded = wavfile.read(path, mmap=True)
+            except ValueError:  # 24-bit PCM cannot be memory-mapped.
+                decoded = wavfile.read(path)
         except (ValueError, EOFError):
-            sr, x = _decode_media(path)
-    else:
-        sr, x = _decode_media(path)
-    if not len(x):
-        raise ValueError(f"Audio stream contains no samples: {path}")
-    duration_s = len(x) / sr
-    if x.ndim == 1 and channel != 0:
-        raise ValueError("Only channel 0 exists in mono audio")
-    if x.ndim > 1:
-        if channel < 0 or channel >= x.shape[1]:
-            raise ValueError("Audio channel out of range")
-        x = x[:, channel]
-    if np.issubdtype(x.dtype, np.integer):
-        info = np.iinfo(x.dtype)
-        x = (x.astype(float)-(info.max+1)/2) / ((info.max+1)/2) if info.min == 0 else x.astype(float)/max(abs(info.min), info.max)
-    else:
-        x = x.astype(float)
-    if not np.all(np.isfinite(x)):
-        raise ValueError("Nonfinite audio")
-    if sr != target_rate:
-        divisor = math.gcd(int(sr), int(target_rate))
-        x = resample_poly(x, target_rate//divisor, sr//divisor)
-    if include_duration:
-        return target_rate, x, duration_s
-    return target_rate, x
+            pass
+        else:
+            return convert(*decoded)
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "decoded.wav"
+        _decode_media(path, out)
+        return convert(*wavfile.read(out, mmap=True))
 
-
-def make_spectrogram(x, sr, window_s=2.0, hop_s=0.25, fmin=40, fmax=700):
+def make_spectrogram(x, sr, window_s=2.0, hop_s=0.25, fmin=40, fmax=700, *, fft_s=None):
     x = np.asarray(x)
     if x.ndim != 1 or not np.all(np.isfinite(x)) or not np.all(np.isfinite([sr, window_s, hop_s, fmin, fmax])):
         raise ValueError("Expected finite mono audio and finite STFT settings")
     nperseg, hop = round(window_s*sr), round(hop_s*sr)
     if not 1 <= hop <= nperseg <= len(x) or not 0 <= fmin < fmax <= sr/2:
         raise ValueError("Invalid STFT settings, audio too short, or frequency above Nyquist")
-    f, t, z = stft(x, sr, window="hann", nperseg=nperseg,
+    nfft = nperseg if fft_s is None else round(fft_s * sr)
+    if nfft < nperseg:
+        raise ValueError("FFT duration must cover the analysis window")
+    f, t, z = stft(x, sr, window="hann", nperseg=nperseg, nfft=nfft,
                    noverlap=nperseg-hop, boundary=None, padded=False)
     select = (f >= fmin) & (f <= fmax)
     power = abs(z[select])**2

@@ -1,0 +1,141 @@
+"""Falsification checks use only the selected audio traces and the supplied catalogue."""
+
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+from numpy.testing import assert_allclose
+
+from aircraft_doppler.corroboration import split_trace
+from aircraft_doppler.matching import Profile
+from aircraft_doppler.physics import Track, forward_curve
+from aircraft_doppler.search import Event
+from aircraft_doppler.stability import fit_pair, check_stability
+
+
+def scene(clocks, slopes=(0., 0.)):
+    tracks = []
+    events = []
+    observer = (500., -500., 0.)
+    for i, (clock, slope) in enumerate(zip(clocks, slopes, strict=True)):
+        mid = 42. + i*140.
+        u = np.arange(-75., 76., 3.)
+        xyz = np.column_stack((u*83., 550.+.1*u*u, 1230.+u))
+        if i:
+            xyz = xyz[:, [1, 0, 2]] * [-1., 1., 1.]
+        track = Track(f"flight-{i}", u+mid, xyz)
+        tracks.append(track)
+        curve = forward_curve(track, observer)
+        t = np.arange(-30., 30.1, .25)+mid
+        emission = np.interp(t+clock, curve.arrival_s, curve.emission_s)
+        source = 120.+slope*(emission-emission[len(t)//2])
+        hz = source*np.interp(t+clock, curve.arrival_s, curve.ratio)
+        events.append(Event((t[0], t[-1]), mid, (105., 135., .2), trace_points=np.column_stack((t, hz)).tolist()))
+    training, held = zip(*(split_trace(e.trace_points, field=True) for e in events))
+    profile = Profile(tracks, events, field=True, trace_override=training, clock_half_s=12.)
+    lattice = [(x, y, 0) for x in range(-2000, 2001, 500) for y in range(-2000, 2001, 500)]
+    table = profile.table(lattice)
+    return profile, held, lattice, table
+
+
+class StabilityTests(unittest.TestCase):
+    def test_shared_clock_survives_more_permissive_models(self):
+        profile, held, lattice, table = scene((2.2, 2.2))
+        indices = (0, 1)
+        win = fit_pair(profile, indices, table.iloc[0], 2000)
+        assert_allclose(win[["x_m", "y_m", "clock_offset_s"]].to_numpy(float), [500., -500., 2.2], atol=.01)
+        audit, reasons = check_stability(profile, indices, win, table, held, lattice, 2000)
+        self.assertEqual(reasons, [])
+        self.assertTrue(audit["consistent"])
+
+    def test_a_cut_cannot_be_corrected_by_reporting_a_different_location(self):
+        profile, held, lattice, table = scene((-8., 8.))
+        win = table.iloc[0]
+        audit, reasons = check_stability(profile, (0, 1), win, table, held, lattice, 2000)
+        self.assertTrue(any("clock" in r.lower() for r in reasons))
+        self.assertFalse(audit["consistent"])
+        self.assertAlmostEqual(audit["separate_clocks"]["difference_s"], 16., delta=.1)
+        self.assertNotIn("estimated_lat_lon", audit)
+
+    def test_failed_stress_fit_is_not_reported_as_confirmation(self):
+        profile, held, lattice, table = scene((2., 2.))
+        with patch("aircraft_doppler.stability._Pair.solve", return_value=None):
+            audit, reasons = check_stability(profile, (0, 1), table.iloc[0], table, held, lattice, 2000)
+        self.assertFalse(audit["consistent"])
+        self.assertTrue(any("converge" in reason for reason in reasons))
+
+    def test_persistent_sub_bin_mismatch_in_a_clean_recording(self):
+        profile, held, lattice, table = scene((2., 2.))
+        # A structured error below the per-window noise floor is detectable
+        # across a full clean pass. An isolated interruption is different.
+        for index, (times, hz) in enumerate(t.T for t in profile.traces):
+            hz += .18*np.sin(.23*times)
+            for block in held[index]:
+                block[:, 1] += .18*np.sin(.23*block[:, 0])
+        win = fit_pair(profile, (0, 1), table.iloc[0], 2000)
+        audit, reasons = check_stability(profile, (0, 1), win, table, held, lattice, 2000)
+        self.assertTrue(any("persistent pitch" in reason for reason in reasons))
+        self.assertFalse(audit["consistent"])
+
+    def test_one_short_outlier_cannot_set_the_noise_tolerance(self):
+        profile, held, lattice, table = scene((2., 2.))
+        held[0][0][0, 1] += 2.
+        audit, reasons = check_stability(profile, (0, 1), table.iloc[0], table, held, lattice, 2000)
+        self.assertTrue(audit["consistent"], reasons)
+        self.assertLess(audit["pitch_residuals"][0]["limit_hz"], .1)
+
+    def test_plausible_sound_speed_change_reverses_the_assignment(self):
+        # At a fixed speed of sound the slightly slower, closer aircraft
+        # nearly reproduces the true delay. A small weather correction makes
+        # the original tracks agree more closely than these decoys.
+        observer = np.array([0., 0., 0.])
+        tracks, events = [], []
+        for i in range(2):
+            mid = 52.+i*130.
+            u = np.arange(-80., 81., 2.)
+            xyz = np.column_stack((105.*u, 1050.+.08*u*u, 1300.+2*u))
+            if i:
+                xyz = xyz[:, [1, 0, 2]] * [1, -1, 1]
+            actual = Track(f"actual{i}", u+mid, xyz)
+            nearer = xyz*343./349.
+            nearer[:, i] += 2.*np.sin(u/6.)
+            tracks.extend([actual, Track(f"decoy{i}", u+mid, nearer)])
+            curve = forward_curve(actual, observer, c=349.)
+            ts = np.arange(-35., 35., .25)+mid
+            hz = 132.*np.interp(ts, curve.arrival_s, curve.ratio)
+            events.append(Event((ts[0], ts[-1]), mid, (110., 150., .2),
+                                trace_points=np.column_stack((ts, hz)).tolist()))
+        train, held = zip(*(split_trace(e.trace_points, field=True) for e in events))
+        profile = Profile(tracks, events, field=True, trace_override=train, clock_half_s=12.)
+        lattice = [(0, 0, 0)]
+        table = profile.table(lattice)
+        win = fit_pair(profile, (0, 1), table.iloc[0], 2000)
+        self.assertEqual(win.flight_pair, "decoy0|decoy1")
+        audit, reasons = check_stability(profile, (0, 1), win, table, held, lattice, 2000)
+        self.assertFalse(audit["consistent"])
+        self.assertTrue(any("speed of sound" in r for r in reasons))
+
+    def test_same_flights_at_a_distant_shared_clock_solution(self):
+        # A mirror track geometry can be missed between the coarse grid rows.
+        # Here both horizontal flight paths lie on y=0; reflection over this
+        # line leaves every range rate exactly unchanged.
+        tracks, events = [], []
+        for i, v in enumerate((100., -75.)):
+            u = np.arange(-85., 86., 2.)
+            t = u+50.+140.*i
+            xyz = np.column_stack((v*u, 0.*u, 900.+.5*u))
+            track = Track(f"t{i}", t, xyz)
+            tracks.append(track)
+            curve = forward_curve(track, (150., 680., 0.))
+            ts = np.arange(-32., 32., .25)+50.+140.*i
+            hz = 110*np.interp(ts+2.2, curve.arrival_s, curve.ratio)
+            events.append(Event((ts[0], ts[-1]), 50.+140.*i, (90., 125., .2),
+                                trace_points=np.column_stack((ts, hz)).tolist()))
+        train, held = zip(*(split_trace(e.trace_points, field=True) for e in events))
+        profile = Profile(tracks, events, field=True, trace_override=train, clock_half_s=12.)
+        sparse = [(150, 675, 0), (0, -500, 0)]
+        table = profile.table(sparse)
+        win = fit_pair(profile, (0, 1), table.iloc[0], 2000)
+        audit, reasons = check_stability(profile, (0, 1), win, table, held, sparse, 2000)
+        self.assertFalse(audit["consistent"])
+        self.assertTrue(any("same flights" in reason for reason in reasons))

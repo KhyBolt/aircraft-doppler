@@ -17,6 +17,7 @@ from aircraft_doppler.artifacts import write_json
 from aircraft_doppler.audio import make_spectrogram, read_audio
 from aircraft_doppler.corroboration import SETTINGS, local_jitter_hz, split_trace
 from aircraft_doppler.detection import _ridge
+from aircraft_doppler.harmonics import consensus as combine_harmonics, harmonic_peaks
 from aircraft_doppler.intake import _lat_lon
 from aircraft_doppler.measurement import fit_ideal_trace, ideal_received_frequency
 from aircraft_doppler.result_map import great_circle_m
@@ -50,30 +51,9 @@ def harmonic_ridge(path):
     consensus = np.sort(comb, axis=0)
     score = consensus[-2] + consensus[-3] + 0.25 * consensus[-1]
     path_bins = _ridge(score, 0.5, 0.5)
-    guided_bins = harmonic_indices[:, path_bins]
-    offsets = np.arange(-2, 3)
-    choices = guided_bins[:, :, None] + offsets
-    cols = np.arange(len(times))
-    peak_scores = prominence[choices, cols[None, :, None]]
-    select = peak_scores.argmax(axis=2, keepdims=True)
-    peaks = np.take_along_axis(choices, select, axis=2)[..., 0]
-    peak_scores = np.take_along_axis(peak_scores, select, axis=2)[..., 0]
-    left, top, right = [power_db[peaks + delta, cols] for delta in (-1, 0, 1)]
-    curvature = left - 2 * top + right
-    refined = np.divide(0.5 * (left - right), curvature, out=np.zeros_like(top), where=curvature < -1e-8)
-    measured = (spec.f[peaks] + 0.5 * np.clip(refined, -0.5, 0.5)) / np.arange(1, 5)[:, None]
-    data = []
-    for col, time in enumerate(times):
-        supported = (peak_scores[:, col] >= 6) & (top[:, col] >= left[:, col]) & (top[:, col] >= right[:, col])
-        votes = measured[supported, col]
-        weights = peak_scores[supported, col]
-        if len(votes) < 2:
-            continue
-        agreeing = abs(votes[:, None] - votes[None, :]) <= 0.65
-        group = agreeing[np.argmax(agreeing @ weights)]
-        if group.sum() >= 2:
-            data.append((time, np.average(votes[group], weights=weights[group])))
-    trace = np.asarray(data)
+    pitch, weights = harmonic_peaks(spec.f, power_db, prominence, harmonic_indices[:, path_bins], radius=2)
+    measured, votes = combine_harmonics(pitch, weights, tolerance=.65)
+    trace = np.column_stack((times, measured))[votes.sum(axis=0) >= 2]
     if len(trace) < 50:
         raise ValueError(f"Only {len(trace)} harmonic-consensus frames in {path.name}")
     initial = (80, 2000, np.median(trace[:, 1]), np.median(trace[:, 0]))

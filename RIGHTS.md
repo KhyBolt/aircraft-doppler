@@ -35,6 +35,32 @@ map credits this source when archived tracks were loaded.
 Its optional browser basemap comes from the same USGS topographic tile service.
 No basemap tiles are bundled or fetched by the CLI.
 
+The automatically exported `tracks.csv` is a local extract of
+[adsb.lol](https://www.adsb.lol/docs/open-data/historical) via
+[ClickHouse](https://github.com/ClickHouse/adsb.exposed#data-source).
+It retains that source's [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)
+terms. The optional historical weather file contains NOAA GFS forecasts
+from [Open-Meteo](https://open-meteo.com/en/docs/historical-forecast-api).
+Weather data are credited to Open-Meteo under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The solver computes
+wind vectors and path averages locally. The public endpoint used here is
+for [noncommercial use](https://open-meteo.com/en/terms).
+
+The [field evaluation](benchmarks/field-validation.md) uses public
+[Eclipse Soundscapes](https://zenodo.org/communities/eclipsesoundscapes)
+recordings by Henry Winter, MaryKay Severino and the participating data
+collectors, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The study selections and search areas come from
+[AircraftWitness](https://github.com/nyu-kr/aircraftwitness). Its
+[flight-derived labels](https://github.com/nyu-kr/aircraftwitness/blob/main/NOTICE.md)
+credit the AircraftWitness and adsb.lol contributors under ODbL 1.0.
+Station heights use [USGS EPQS](https://epqs.nationalmap.gov/)
+and [NOAA GEOID18](https://geodesy.noaa.gov/GEOID/GEOID18/).
+Airport distance groups use [OurAirports](https://ourairports.com/data/).
+The published evaluation includes aggregate measurements and generated
+test cases. No third-party audio, station databases, weather files,
+or surveillance data are redistributed here.
+
 The [Livermore input verifier](benchmarks/livermore-inputs.md) acquires the
 two original WAVs from Praveen Pathak, *Aeroplane data full analysis and
 raw files*, v2 [Zenodo 24075029](https://doi.org/10.5281/zenodo.24075029),

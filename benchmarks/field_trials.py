@@ -1,0 +1,193 @@
+"""Reproducible waveform trials through the public, offline recording pipeline.
+
+The renderer uses its own continuous trajectories, propagation delay and
+geographic conversion. Only the WAV, sparse regional table and broad priors
+reach locate_recording. Truth stays in the caller until scoring.
+"""
+import argparse
+from concurrent.futures import ProcessPoolExecutor
+import csv
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+from scipy.io import wavfile
+from scipy.signal import lfilter
+
+from aircraft_doppler.intake import locate_recording
+
+
+START = "2024-04-07T16:34:18Z"
+EPOCH = 1712507658
+RATE = 2000
+SECONDS = 250
+PASSES = ("tone", "overtone", "street", "wind", "drift", "traffic")
+CONTROLS = ("ambiguous", "missing", "clock", "single", "motor", "empty")
+SEEDS = range(200, 220)
+
+
+def _geographic(points):
+    """Convert a synthetic scene tangent to the equator to WGS84."""
+    x, y, z = points.T
+    radius = np.hypot(x, 6378137.+z)
+    lon = np.arctan2(x, 6378137.+z)
+    e2 = .00669437999
+    lat = np.arctan2(y, radius*(1-e2))
+    for _ in range(5):
+        n = 6378137./np.sqrt(1-e2*np.sin(lat)**2)
+        h = radius/np.cos(lat)-n
+        lat = np.arctan2(y, radius*(1-e2*n/(n+h)))
+    return np.column_stack((np.rad2deg(lat), np.rad2deg(lon), h))
+
+
+def _pass_audio(kind, index, hz, emission):
+    envelope = np.exp(-(emission/38)**8)
+    slope = (.035 if kind == "drift" else .002)*(-1 if index == 1 else 1)
+    phase = 2*np.pi*(hz*emission+.5*slope*emission**2)
+    if kind in ("overtone", "traffic") or (kind == "wind" and index == 1):
+        mix = .5+.5*np.tanh(emission/5)
+        sound = .044*np.sin(3*phase+.4)+.055*((1-mix)*np.cos(2*phase)+mix*np.sin(4*phase))
+    else:
+        sound = .048*np.sin(phase)
+        if kind != "tone":
+            sound += .011*np.cos(2*phase+.3)
+    return sound*envelope
+
+
+def _road_noise(audio, t, rng, traffic):
+    for center in (47, 147):
+        u = t-center
+        stepped = np.where(u < 0, 175, 145)+np.where(u > 28, -21, 0)
+        audio += .048*np.cos(np.cumsum(stepped)*(2*np.pi/RATE))*np.exp(-(u/38)**8)
+        audio += .049*np.sin(2*np.pi*(105*u+u*u*.64))*np.exp(-(u/25)**4)
+    audio[58*RATE:61*RATE] *= .25
+    audio[58*RATE:61*RATE] += rng.normal(0, .19, RATE*3)
+    if traffic:
+        for center in (55., 193.):
+            u = t-center
+            audio += .06*np.cos(2*np.pi*(174*u-8*np.sqrt(15**2+u*u)))*np.exp(-(u/39)**4)
+
+
+def _route(seconds, mid, base, velocity, acceleration):
+    u = (seconds-mid)[:, None]
+    return base+u*velocity+.5*u*u*acceleration
+
+
+def render(seed, kind):
+    rng = np.random.default_rng(seed)
+    observer = np.r_[rng.uniform(-700, 700, 2), 0.]
+    clock = rng.uniform(-12, 12)
+    t = np.arange(RATE*SECONDS)/RATE
+    audio = rng.normal(0, .055, len(t))
+    audio += lfilter([.016], [1, -.924], rng.normal(size=len(t)))
+    audio += .05*np.sin(2*np.pi*60*t)+.016*np.cos(2*np.pi*120*t)
+    audio[94*RATE:103*RATE] *= 1.8
+    angle = rng.uniform(-np.pi, np.pi)
+    weather = kind in ("wind", "traffic")
+    c = rng.uniform(337., 349.) if weather else 343.
+    wind = np.r_[rng.uniform(-6, 6, 2), 0.] if weather else np.zeros(3)
+    # Independent permutation. Aircraft order conveys no information.
+    labels = iter(np.random.default_rng(seed+1000).permutation(14))
+    expected, tracks = [], []
+    for i, center in enumerate((52., 180.)):
+        angle += i*rng.uniform(.7, 2.4)
+        hz = rng.uniform(88, 142)
+        for j in range(6):
+            theta = angle if j == 0 else rng.uniform(-np.pi, np.pi)
+            along = np.r_[np.cos(theta), np.sin(theta), 0.]
+            normal = np.r_[-along[1], along[0], 0.]
+            speed = rng.uniform(62, 117)
+            climb = rng.uniform(-2, 2)
+            acceleration = rng.uniform(-.1, .1)*along+rng.uniform(-.25, .25)*normal
+            mid = center+(rng.uniform(-30, 30) if j else 0)
+            base = observer+rng.uniform(-1400, 1400)*normal+[0., 0., rng.uniform(850., 2450.)]
+            velocity = speed*along+[0, 0, climb]
+
+            label = f"F{next(labels):02d}"
+            if not j:
+                expected.append(label)
+                if kind not in ("empty", "motor") and not (i == 1 and kind == "single"):
+                    active = abs(t-center) <= 61
+                    heard = t[active]+clock+(i*31 if kind == "clock" else 0)
+                    emission = np.arange(mid-150, mid+120, .01)
+                    delta = _route(emission, mid, base, velocity, acceleration)-observer
+                    b = delta @ wind
+                    den = c*c-wind @ wind
+                    delay = (b+np.sqrt(b*b+den*np.sum(delta*delta, axis=1)))/den
+                    u = np.interp(heard, emission+delay, emission)-mid
+                    audio[active] += _pass_audio(kind, i, hz, u)
+            stamps = center+np.arange(-72., 73., rng.integers(3, 10))
+            points = _route(stamps, mid, base, velocity, acceleration)
+            if kind == "missing" and not j and i == 1:
+                continue
+            tracks.append((label, stamps, points))
+            if kind == "ambiguous" and not j:
+                tracks.append((f"F{next(labels):02d}", stamps, points+[650, 420, 0]))
+    if kind in ("motor", "street", "traffic"):
+        _road_noise(audio, t, rng, kind == "traffic")
+    rows = []
+    for label, times, points in tracks:
+        xyz = _geographic(points)
+        if kind not in ("tone", "overtone", "ambiguous"):
+            xyz[:, :2] = np.round(xyz[:, :2], 6)
+            xyz[:, 2] = 7.62*np.rint(xyz[:, 2]/7.62)
+        rows.extend((label, EPOCH+s, *pos) for s, pos in zip(times, xyz, strict=True))
+    rng.shuffle(rows)
+    samples = np.rint(np.clip(audio, -1., 1.)*32767).astype(np.int16)
+    return samples, rows, (observer, clock, expected)
+
+
+def trial(key):
+    seed, kind = key
+    samples, rows, truth = render(seed, kind)
+    with TemporaryDirectory() as folder:
+        root = Path(folder)
+        wav, flights = root/"audio.wav", root/"tracks.csv"
+        wavfile.write(wav, RATE, samples)
+        with flights.open("w", newline="", encoding="utf-8") as out:
+            writer = csv.writer(out)
+            writer.writerow(("flight_id", "time_s", "latitude", "longitude", "altitude_ellipsoid_m"))
+            writer.writerows(rows)
+        result = locate_recording(wav, flights, START, (0., 0., 0.), root/"out",
+                                  time_radius_s=20, area_width_km=3)
+    observer, clock, expected = truth
+    released = result["status"] == "supported_under_model"
+    row = dict(seed=seed, kind=kind, ridges=result["ridges_detected"], status=result["status"],
+               released=released, right_pair=None, distance_m=None, clock_error_s=None,
+               within_150m_with_pair=False, within_1km=False, false_release=kind in CONTROLS and released)
+    if released:
+        distance = float(np.linalg.norm(result["estimated_enu_m"]-observer))
+        error = datetime.fromisoformat(result["estimated_audio_start_utc"]).timestamp()-EPOCH-clock
+        correct = result["estimated_pair"] == expected
+        row.update(distance_m=distance, clock_error_s=error, right_pair=correct,
+                   within_150m_with_pair=kind in PASSES and correct and distance <= 150,
+                   within_1km=kind in PASSES and distance <= 1000)
+    return row
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", required=True, type=Path, help="New CSV file for all 240 outcomes")
+    parser.add_argument("--jobs", type=int, default=1, choices=range(1, 17), metavar="1..16")
+    args = parser.parse_args()
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    keys = [(seed, kind) for kind in PASSES+CONTROLS for seed in SEEDS]
+    with args.output.open("x", newline="", encoding="utf-8") as out, ProcessPoolExecutor(args.jobs) as pool:
+        rows = []
+        for row in pool.map(trial, keys):
+            if not rows:
+                writer = csv.DictWriter(out, fieldnames=list(row))
+                writer.writeheader()
+            rows.append(row)
+            writer.writerow(row)
+            if len(rows) % len(SEEDS) == 0:
+                batch = rows[-len(SEEDS):]
+                out.flush()
+                metric = "within_150m_with_pair" if row["kind"] in PASSES else "false_release"
+                print(row["kind"], len(batch), "trials,", sum(r["released"] for r in batch),
+                      "estimates,", sum(r[metric] for r in batch), metric, flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -5,11 +5,13 @@ UTC interval, never the recording, sound observations or an aircraft ID.
 https://github.com/ClickHouse/adsb.exposed#data-source
 """
 from collections import defaultdict
-from datetime import datetime, timezone
+import csv
+from datetime import date, datetime, timezone
 from hashlib import sha256
 from http.client import HTTPException
 import json
 import math
+from pathlib import Path
 import re
 from time import perf_counter
 from urllib.error import HTTPError, URLError
@@ -37,6 +39,7 @@ _MAX_BYTES = 8 * 1024**2
 _MAX_QUERIES = 64
 _IO_TIMEOUT_S = 12
 _MAX_GAP_S = 15
+_MAX_CHECKED_GAP_S = 20
 _MIN_SAMPLE_SPACING_S = 2
 _MAX_SPEED_MPS = 343.0
 # readsb database exclusion bits: military (1), privacy address (4), LADD (8).
@@ -119,13 +122,22 @@ def _spatial_clause(box):
             f" AND ({ranges}))")
 
 
+def _legacy_day(day: date) -> bool:
+    # Before ClickHouse/adsb.exposed@bc6a87f the index had no provider
+    # column. Its other feed sampled the 1st of each month. Never infer a
+    # provider on those mixed days, or after the schema change.
+    return date(_FIRST_YEAR, 1, 1) <= day < date(2024, 4, 21) and day.day != 1
+
+
 def _query(left_ms, right_ms, spatial):
-    date = datetime.fromtimestamp(left_ms / 1000, timezone.utc).date()
-    return f"""SELECT icao, toUnixTimestamp64Milli(time), lat, lon, geometric_altitude, flags, dbFlags, data_source, source
-FROM planes_mercator WHERE date = toDate('{date}')
+    day = datetime.fromtimestamp(left_ms / 1000, timezone.utc).date()
+    provider = f"IN ('{_SOURCE}', '')" if _legacy_day(day) else f"= '{_SOURCE}'"
+    return f"""SELECT icao, toUnixTimestamp64Milli(time), lat, lon, geometric_altitude, flags, dbFlags, data_source, source,
+ground_speed, track_degrees, vertical_rate
+FROM planes_mercator WHERE date = toDate('{day}')
 AND time >= fromUnixTimestamp64Milli({left_ms}, 'UTC')
 AND time < fromUnixTimestamp64Milli({right_ms}, 'UTC')
-AND data_source = '{_SOURCE}' AND source = '{_POSITION_SOURCE}'
+AND data_source {provider} AND source = '{_POSITION_SOURCE}'
 AND bitAnd(flags, 1) = 0 AND bitAnd(dbFlags, {_EXCLUDED_AIRCRAFT}) = 0
 AND ({spatial})
 ORDER BY time, icao, lat, lon, geometric_altitude, flags
@@ -187,15 +199,18 @@ def _utc_limits(start, end):
 def _parse_row(row, left_ms, right_ms):
     # Int64 output can be represented as JSON strings by ClickHouse.
     try:
-        icao, stamp, lat, lon, altitude, flags, db_flags, provider, source = row
+        icao, stamp, lat, lon, altitude, flags, db_flags, provider, source, speed, course, rate = row
         stamp, flags, db_flags = int(stamp), int(flags), int(db_flags)
         lat, lon = float(lat), float(lon)
     except (TypeError, ValueError, OverflowError) as exc:
         raise ArchiveError("The historical flight archive response schema changed") from exc
     if (not isinstance(icao, str) or not _ICAO.fullmatch(icao) or "000000" == icao
-            or provider != _SOURCE or source != _POSITION_SOURCE or not left_ms <= stamp < right_ms
+            or source != _POSITION_SOURCE or not left_ms <= stamp < right_ms
             or flags & 1 or db_flags & _EXCLUDED_AIRCRAFT
             or not -90 <= lat <= 90 or not -180 <= lon <= 180):
+        return None
+    if provider != _SOURCE and not (
+            provider == "" and _legacy_day(datetime.fromtimestamp(stamp / 1000, timezone.utc).date())):
         return None
     # The index stores an Int32 and encodes missing geometric_altitude as
     # zero; it cannot be distinguished from real 0 ft. Retain plausible
@@ -207,58 +222,141 @@ def _parse_row(row, left_ms, right_ms):
             altitude = None
     if altitude is None or altitude == 0 or not -2_000 <= altitude <= 70_000:
         altitude = None
-    return icao.lower(), stamp, lat, lon, altitude, bool(flags & 2)
+    try:
+        motion = float(speed), float(course), float(rate)
+    except (TypeError, ValueError, OverflowError):
+        motion = None
+    return icao.lower(), stamp, lat, lon, altitude, bool(flags & 2), motion
 
 
-def _make_tracks(grouped, audit, deadline):
+def _velocity(motion):
+    if motion is None:
+        return None
+    knots, course, fpm = motion
+    # Zero course is ambiguous with a missing field in this index.
+    if not (0 < knots < 660 and 0 < course <= 360 and abs(fpm) < 12000):
+        return None
+    speed = knots * 1852 / 3600
+    angle = math.radians(course)
+    return speed*math.sin(angle), speed*math.cos(angle), fpm*.3048/60
+
+
+def _steady_interval(first, second) -> bool:
+    """Require both independent velocity reports to agree with displacement."""
+    t1, lat1, lon1, h1, motion1 = first
+    t2, lat2, lon2, h2, motion2 = second
+    dt = (t2-t1)/1000
+    if not _MAX_GAP_S < dt <= _MAX_CHECKED_GAP_S:
+        return False
+    v1, v2 = _velocity(motion1), _velocity(motion2)
+    if v1 is None or v2 is None or math.dist(v1, v2) > 5:
+        return False
+    # Resolve short displacements in the local tangent plane. Rate only
+    # cross-checks the change in measured geometric height.
+    lon_delta = (lon2-lon1+180) % 360 - 180
+    east = _EARTH_RADIUS_M*math.radians(lon_delta)*math.cos(math.radians((lat1+lat2)/2))
+    north = _EARTH_RADIUS_M*math.radians(lat2-lat1)
+    predicted = tuple((a+b)*dt/2 for a, b in zip(v1, v2))
+    return math.dist((east, north, h2-h1), predicted) <= 20
+
+
+MOTION_COLUMNS = ("ground_speed_kt", "track_deg", "vertical_rate_fpm")
+
+
+def motion_ecef(lat, lon, motion):
+    """Resolve reported ground motion in the local frame at each ADS-B sample."""
+    enu = np.array([_velocity(row) or (np.nan,)*3 for row in motion])
+    if not np.isfinite(enu).any():
+        return None
+    a, b = np.deg2rad(lat), np.deg2rad(lon)
+    east = np.column_stack((-np.sin(b), np.cos(b), np.zeros_like(b)))
+    north = np.column_stack((-np.sin(a)*np.cos(b), -np.sin(a)*np.sin(b), np.cos(a)))
+    basis = np.stack([east, north, np.cross(east, north)], axis=1)
+    return np.einsum("ij,ijk->ik", enu, basis)
+
+
+def checked_gap_limit(group, max_gap_s: float) -> float:
+    """Recheck long intervals in a saved geographic CSV on every offline replay."""
+    if max_gap_s != _MAX_GAP_S or not set(MOTION_COLUMNS).issubset(group):
+        return max_gap_s
+    gaps = np.flatnonzero(np.diff(group.time_s.to_numpy(dtype=float)) > _MAX_GAP_S)
+    if not len(gaps):
+        return max_gap_s
+    values = group[["time_s", "latitude", "longitude", "altitude_ellipsoid_m", *MOTION_COLUMNS]].to_numpy(float)
+
+    def point(i):
+        t, lat, lon, height, *motion = values[i]
+        return round(t * 1000), lat, lon, height, motion
+
+    if not all(_steady_interval(point(i), point(i+1)) for i in gaps):
+        raise ValueError("Flight data gap lacks consistent speed, course and vertical rate. Split this track.")
+    return _MAX_CHECKED_GAP_S
+
+
+def _make_tracks(grouped, audit, deadline, *, save_csv=None):
     tracks = []
+    export = []
     for icao, rows in sorted(grouped.items()):
         _seconds_left(deadline)
         aircraft = "F" + sha256(("regional-archive-v1:" + icao).encode()).hexdigest()[:14]
         legs = [[]]
-        previous = None
+        incomplete = False
         for stamp, samples in sorted(rows.items()):
-            choices = {(lat, lon, height) for lat, lon, height, _ in samples if height is not None}
+            choices = {sample[:3] for sample in samples if sample[2] is not None}
             new_leg = any(sample[3] for sample in samples)
-            if new_leg or (previous is not None and stamp - previous > 1000 * _MAX_GAP_S):
-                if legs[-1]:
-                    legs.append([])
-            # Exclude ambiguous/conflicting same-time observations. A missing
-            # height cannot extend interpolation coverage; the next valid
-            # time has to be within the maximum gap.
+            if new_leg and legs[-1]:
+                legs.append([])
             if len(choices) > 1:
                 audit["conflicting_timestamps"] += 1
                 if legs[-1]:
                     legs.append([])
-                previous = None
                 continue
             if not choices:
                 audit["missing_geometry_samples"] += 1
+                incomplete = True
                 continue
             lat, lon, height = choices.pop()
-            if not legs[-1] or stamp - legs[-1][-1][0] >= 1000 * _MIN_SAMPLE_SPACING_S:
-                if legs[-1] and stamp - legs[-1][-1][0] > 1000 * _MAX_GAP_S:
+            motion = next(iter(samples))[4] if len(samples) == 1 else None
+            point = stamp, lat, lon, height * .3048, motion
+            if legs[-1]:
+                previous = legs[-1][-1]
+                gap = stamp - previous[0]
+                if gap < 1000 * _MIN_SAMPLE_SPACING_S:
+                    continue
+                if gap > 1000 * _MAX_GAP_S and (incomplete or not _steady_interval(previous, point)):
                     legs.append([])
-                legs[-1].append((stamp, lat, lon, height * .3048))
-            previous = stamp
+            legs[-1].append(point)
+            incomplete = False
         for index, samples in enumerate(legs, 1):
             _seconds_left(deadline)
             if len(samples) < 4:
                 audit["short_segments"] += bool(samples)
                 continue
-            stamps, lat, lon, height = np.asarray(samples).T
+            stamps, lat, lon, height = np.asarray([row[:4] for row in samples]).T
             seconds = stamps / 1000
             track = Track(f"{aircraft}-{index}", seconds, geodetic_to_ecef(lat, lon, height),
-                          aircraft_id=aircraft, max_gap_s=_MAX_GAP_S)
+                          aircraft_id=aircraft, max_gap_s=_MAX_CHECKED_GAP_S,
+                          observed_velocity=motion_ecef(lat, lon, (row[4] for row in samples)))
             probes = np.linspace(seconds[0], seconds[-1], math.ceil(np.ptp(seconds) / .25) + 1)
             if np.any(np.linalg.norm(track.velocity(probes), axis=1) >= _MAX_SPEED_MPS):
                 audit["non_subsonic_segments"] += 1
                 continue
+            audit["motion_checked_intervals"] += int(np.count_nonzero(np.diff(seconds) > _MAX_GAP_S))
             tracks.append(track)
+            if save_csv is not None:
+                export.extend((track.flight_id, aircraft, t/1000, a, b, h, *(motion or (None,)*3))
+                              for t, a, b, h, motion in samples)
+    if export:
+        _seconds_left(deadline)
+        with Path(save_csv).open("x", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream, lineterminator="\n")
+            writer.writerow(("flight_id", "aircraft_id", "time_s", "latitude", "longitude",
+                             "altitude_ellipsoid_m", *MOTION_COLUMNS))
+            writer.writerows(export)
     return sorted(tracks, key=lambda track: track.flight_id)
 
 
-def fetch_regional_tracks(area_center, area_width_km, start_epoch_s, end_epoch_s, *, deadline=None):
+def fetch_regional_tracks(area_center, area_width_km, start_epoch_s, end_epoch_s, *, deadline=None, save_csv=None):
     """Return ECEF tracks and audit for a caller-padded emission interval, or fail closed.
 
     The staging index can have reception gaps and ingestion lag. Completing
@@ -275,6 +373,7 @@ def fetch_regional_tracks(area_center, area_width_km, start_epoch_s, end_epoch_s
              "spatial_bounds_west_south_east_north": [list(box) for box in boxes],
              "height_datum": "WGS84 ellipsoid",
              "queries": 0, "complete_intervals": 0, "empty_intervals": 0, "rows_received": 0,
+             "legacy_untagged_rows": 0, "motion_checked_intervals": 0,
              "conflicting_timestamps": 0, "missing_geometry_samples": 0,
              "short_segments": 0, "non_subsonic_segments": 0}
     grouped = defaultdict(lambda: defaultdict(set))
@@ -302,6 +401,7 @@ def fetch_regional_tracks(area_center, area_width_km, start_epoch_s, end_epoch_s
         for row in rows:
             parsed = _parse_row(row, lo, hi)
             if parsed is not None:
+                audit["legacy_untagged_rows"] += row[7] == ""
                 icao, stamp, *sample = parsed
                 grouped[icao][stamp].add(tuple(sample))
 
@@ -310,7 +410,7 @@ def fetch_regional_tracks(area_center, area_width_km, start_epoch_s, end_epoch_s
         end = min(right, cursor + _HOUR_MS, (cursor // _DAY_MS + 1) * _DAY_MS)
         collect(cursor, end)
         cursor = end
-    tracks = _make_tracks(grouped, audit, deadline)
+    tracks = _make_tracks(grouped, audit, deadline, save_csv=save_csv)
     _seconds_left(deadline)
     audit["retained_segments"] = len(tracks)
     audit["retained_aircraft"] = len({track.aircraft_id for track in tracks})

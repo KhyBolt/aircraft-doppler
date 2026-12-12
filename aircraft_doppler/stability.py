@@ -1,0 +1,274 @@
+"""Continuous field fits and attempts to falsify a proposed two-pass fix.
+
+Only a shared clock and constant source frequencies may produce an estimate.
+The more permissive fits below can disqualify that estimate, never replace it.
+"""
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.optimize import least_squares
+
+from .matching import (LOCAL_STEP_S, MAX_SPAN_M, NEAR_BEST_MSE_HZ2, SOUND_MPS, STAGES,
+                       TRACE_RMSE_LIMIT_HZ, _clock_losses, _deadline_check)
+from .physics import received_samples
+
+
+@dataclass
+class _Fit:
+    xy: np.ndarray
+    clocks: np.ndarray
+    sources: list[float]
+    losses: list[float]
+    cost: float
+    sound_mps: float = SOUND_MPS
+
+
+class _Pair:
+    def __init__(self, profile, indices, identity):
+        lookup = {flight[0]: j for j, flight in enumerate(profile.flights)}
+        self.profile = profile
+        self.keys = [(i, lookup[name]) for i, name in zip(indices, identity.split("|"), strict=True)]
+
+    def _curves(self, xy, c=SOUND_MPS):
+        _deadline_check(self.profile.deadline)
+        for i, j in self.keys:
+            _, _, _, t, p, v = self.profile.flights[j]
+            yield i, t, received_samples(t, p-(*xy, 0.), v, c, self.profile.flows[j])
+
+    def solve(self, seed, edge, mode="locked"):
+        """Fit only training observations. Profile each source frequency analytically."""
+        profile = self.profile
+        center = profile.clock_center
+        local = mode == "local"
+        separate = mode == "separate_clocks"
+        changing_pitch = mode == "varying_pitch"
+        sound_speed = mode == "sound_speed"
+        radius = profile.clock_half*(2 if separate else 1)
+        clock_count = 2 if separate else 1
+        lo = [-edge, -edge]+[center-radius]*clock_count
+        hi = [edge, edge]+[center+radius]*clock_count
+        if changing_pitch:
+            # Sensitivity to slow engine changes of up to 3.6 Hz/min.
+            lo.extend([-.06]*2)
+            hi.extend([.06]*2)
+            seed = np.r_[seed, 0., 0.]
+        if sound_speed:
+            # Test a common effective speed in still air only. A supplied
+            # weather profile already specifies a separate speed per path.
+            lo.append(-12.)
+            hi.append(12.)
+            seed = np.r_[seed, 0.]
+        step = STAGES[-1][0]
+        scale = np.array([step, step, 1.])
+        if local:
+            lo = np.maximum(seed-scale, lo)
+            hi = np.minimum(seed+scale, hi)
+
+        def evaluate(point):
+            clocks = np.resize(point[2:2+clock_count], 2)
+            errors, sources = [], []
+            c = SOUND_MPS+point[-1] if sound_speed else SOUND_MPS
+            for k, (i, te, curve) in enumerate(self._curves(point[:2], c)):
+                start, end = profile.coverage[i]+clocks[k]
+                if curve is None or start < curve[0][0] or end > curve[0][-1]:
+                    return None
+                t, hz = profile.traces[i].T
+                arrival = t+clocks[k]
+                q = np.interp(arrival, *curve)
+                shift = 0.
+                if changing_pitch:
+                    # Source frequency changes in emission time.
+                    mid = np.interp((start+end)/2, curve[0], te)
+                    shift = point[3+k]*(np.interp(arrival, curve[0], te)-mid)
+                f0 = np.clip((q @ (hz-q*shift))/(q @ q), *profile.bands[i])
+                errors.append((q*(f0+shift)-hz)/np.sqrt(len(q)))
+                sources.append(float(f0))
+            return errors, sources, clocks
+
+        size = sum(len(profile.traces[i]) for i, _ in self.keys) + 2*changing_pitch + sound_speed
+
+        def residual(point):
+            fit = evaluate(point)
+            if fit is None:
+                return np.full(size, 1.e4)
+            errors = fit[0]
+            if changing_pitch:
+                # A 0.03 Hz/s drift carries a 0.05 Hz RMS penalty per event.
+                errors.append(point[-2:]*(.05/.03))
+            if sound_speed:
+                # A 5 m/s change carries one 0.05 Hz RMS penalty.
+                errors.append(point[-1:]*(.05/5))
+            return np.concatenate(errors)
+
+        solved = least_squares(residual, seed, bounds=(lo, hi), x_scale=scale if local else "jac",
+                               max_nfev=30 if local else 50)
+        fit = evaluate(solved.x)
+        if not solved.success or fit is None:
+            return None
+        errors, sources, clocks = fit
+        c = float(SOUND_MPS+solved.x[-1]) if sound_speed else SOUND_MPS
+        return _Fit(solved.x[:2], clocks, sources, [float(e @ e) for e in errors], float(solved.cost), c)
+
+    def split_seed(self, positions):
+        """Find a starting position with independent clocks on the two flights."""
+        pr = self.profile
+        half = pr.clock_half*2
+        clocks = np.arange(-half, half+LOCAL_STEP_S/2, LOCAL_STEP_S)+pr.clock_center
+        best, seed = np.inf, None
+        for x, y, _ in positions:
+            score, times = 0., []
+            for i, _, curve in self._curves((x, y)):
+                if curve is None:
+                    break
+                # The wider interval is only a test for discontinuous time.
+                # Stay within the actual samples of the two selected tracks.
+                lo, hi = curve[0][[0, -1]]-pr.coverage[i]
+                valid = clocks[clocks.searchsorted(lo):clocks.searchsorted(hi, side="right")]
+                if not len(valid):
+                    break
+                losses = _clock_losses(curve, pr.traces[i], pr.bands[i], valid, pr.kernels[i])
+                k = losses.argmin()
+                score += losses[k]
+                if score >= best:
+                    break
+                times.append(valid[k])
+            else:
+                best, seed = score, np.array([x, y, *times])
+        return seed
+
+    def held_loss(self, fit, held):
+        errors = []
+        for k, (_, _, curve) in enumerate(self._curves(fit.xy)):
+            t, hz = np.vstack(held[k]).T
+            delta = fit.sources[k]*np.interp(t+fit.clocks[k], *curve)-hz
+            errors.append(np.mean(delta**2))
+        return float(np.mean(errors))
+
+    def pitch_residuals(self, fit, held):
+        """Look for persistent errors too small for the individual block checks.
+
+        A clean peak can be located much more precisely than one spectral
+        bin. Estimate its short-term scatter on training frames separated by
+        one Hann window, without interpolating gaps. Use a median across all
+        scored frames so a brief interruption cannot dominate this test.
+        """
+        reports = []
+        for k, (i, _, curve) in enumerate(self._curves(fit.xy, fit.sound_mps)):
+            train = self.profile.traces[i]
+            times, hz = np.vstack([train, *held[k]]).T
+            pooled = hz-fit.sources[k]*np.interp(times+fit.clocks[k], *curve)
+            t = train[:, 0]
+            err = pooled[:len(t)]
+            lag = np.searchsorted(t, t+1.-1.e-7).clip(max=len(t)-1)
+            diff = (err[lag]-err)[np.abs(t[lag]-t-1.) < 1.e-7]
+            sigma = 0.
+            if len(diff) >= 3:
+                sigma = 1.4826*np.median(abs(diff-np.median(diff)))/np.sqrt(2)
+            limit = max(1/16, 2*float(sigma))
+            reports.append({"median_absolute_error_hz": float(np.median(abs(pooled))),
+                            "training_jitter_hz": float(sigma), "limit_hz": limit})
+        return reports
+
+
+def _seed(row):
+    return row[["x_m", "y_m", "clock_offset_s"]].to_numpy(float)
+
+
+def fit_pair(profile, indices, winner, edge):
+    """Remove rounding error within one fine cell, preserving the grid's ambiguity checks."""
+    fit = _Pair(profile, indices, winner.flight_pair).solve(_seed(winner), edge, "local")
+    if fit is None or fit.cost >= winner.loss_hz2:
+        return winner
+    refined = winner.copy()
+    refined[["x_m", "y_m", "clock_offset_s"]] = [*fit.xy, fit.clocks[0]]
+    refined["loss_hz2"] = fit.cost
+    for k, (loss, source) in enumerate(zip(fit.losses, fit.sources, strict=True), 1):
+        refined[f"event_{k}_loss_hz2"] = loss
+        refined[f"event_{k}_source_hz"] = source
+    return refined
+
+
+def check_stability(profile, indices, winner, same_audio, held, positions, edge):
+    """Test whether a stronger, contradictory explanation exists for these very passes."""
+    pair = _Pair(profile, indices, winner.flight_pair)
+    origin = _seed(winner)
+    audit, reasons = {}, []
+    fixed = _Fit(origin[:2], np.repeat(origin[2], 2),
+                 [winner.event_1_source_hz, winner.event_2_source_hz], [], winner.loss_hz2)
+    # An alternative on the opposite side of a flight path may fall between
+    # grainy survey points. Try the best *distant* sample with the same tracks
+    # and the original shared clock constraint, even outside the fine grid.
+    matching = same_audio[same_audio.flight_pair == winner.flight_pair]
+    distance = np.hypot(matching.x_m-origin[0], matching.y_m-origin[1])
+    remote = matching[distance > MAX_SPAN_M]
+    if not remote.empty:
+        other = pair.solve(_seed(remote.iloc[0]), edge)
+        if other is not None:
+            shift = float(np.linalg.norm(other.xy-origin[:2]))
+            gap = float(other.cost-winner.loss_hz2)
+            audit["distant_start"] = {"position_shift_m": shift, "mse_difference_hz2": gap}
+            if shift > MAX_SPAN_M and gap <= NEAR_BEST_MSE_HZ2:
+                reasons.append("A distant location explains the same flights on a shared clock")
+        else:
+            reasons.append("The alternative location check did not converge")
+    # A cut or incorrect interval can masquerade as an observer displacement.
+    # Fit the two clocks on training frames, then predict the untouched frames.
+    seed = pair.split_seed(positions)
+    split = pair.solve(seed, edge, "separate_clocks") if seed is not None else None
+    if split is None:
+        reasons.append("The separate clock check did not converge")
+    else:
+        shift = float(np.linalg.norm(split.xy-fixed.xy))
+        original_held = pair.held_loss(fixed, held)
+        separate_held = pair.held_loss(split, held)
+        audit["separate_clocks"] = {
+            "difference_s": float(abs(split.clocks[0]-split.clocks[1])), "position_shift_m": shift,
+            "training_mse_hz2": split.cost, "heldout_mse_hz2": separate_held,
+            "shared_clock_heldout_mse_hz2": original_held,
+        }
+        if shift > MAX_SPAN_M and split.cost < .8*fixed.cost and separate_held < original_held:
+            reasons.append("Separate clocks predict the audio better at a distant position. Check for cuts or timing errors")
+
+    # Do the same aircraft still win after accounting for a modest engine
+    # trend or an error in the nominal still-air speed of sound?
+    probes = {"varying_pitch": "engine pitch"}
+    diagnostic = fixed
+    if profile.end_flow is None:
+        probes["sound_speed"] = "the speed of sound"
+    viable = same_audio[same_audio.loss_hz2 <= TRACE_RMSE_LIMIT_HZ**2].drop_duplicates("flight_pair")
+    for mode, label in probes.items():
+        locked = pair.solve(origin, edge, mode)
+        if locked is None:
+            reasons.append(f"The check for changes in {label} did not converge")
+            continue
+        if mode == "sound_speed":
+            diagnostic = locked
+        best = locked
+        failed = 0
+        for _, row in viable.iterrows():
+            if row.flight_pair == winner.flight_pair:
+                continue
+            candidate = _Pair(profile, indices, row.flight_pair)
+            other = candidate.solve(_seed(row), edge, mode)
+            if other is None:
+                failed += 1
+            elif other.cost < best.cost:
+                best = other
+        changed = best is not locked
+        shift = float(np.linalg.norm(best.xy-origin[:2]))
+        audit[mode] = {"changed_flights": changed, "position_shift_m": shift,
+                       "assignments_screened": len(viable)-failed, "failed_fits": failed}
+        if failed:
+            reasons.append(f"A competing flight fit did not converge under changes in {label}")
+        if changed or shift > MAX_SPAN_M:
+            reasons.append(f"The flight assignment or location is sensitive to changes in {label}")
+    # With a known atmosphere test the original match. Otherwise first
+    # allow a common sound speed fitted on training data. This additional
+    # check can only veto the point, never move it or relax the locked tests.
+    audit["pitch_residuals"] = pair.pitch_residuals(diagnostic, held)
+    if profile.end_flow is None:
+        audit["effective_sound_speed_mps"] = diagnostic.sound_mps
+    if any(r["median_absolute_error_hz"] > r["limit_hz"] for r in audit["pitch_residuals"]):
+        reasons.append("A persistent pitch error exceeds the measured short-term scatter")
+    audit["consistent"] = not reasons
+    return audit, reasons

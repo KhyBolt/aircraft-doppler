@@ -1,4 +1,4 @@
-"""Stationary receiver, subsonic source, homogeneous still atmosphere.
+"""Stationary receiver and subsonic source, with optional weather profiles.
 
 All positions in one Cartesian frame and vertical datum, in metres.
 Times can be Unix seconds or seconds relative to a documented common epoch.
@@ -27,6 +27,7 @@ class Track:
     engine: str = "unknown"
     max_gap_s: float = 15.0
     aircraft_id: str | None = None
+    observed_velocity: np.ndarray | None = None  # Optional m/s in the frame of xyz, NaN if absent.
 
     def __post_init__(self):
         self.t = np.asarray(self.t, dtype=float)
@@ -35,6 +36,10 @@ class Track:
             raise ValueError("Track needs >=4 observations and an N x 3 position matrix")
         if not np.all(np.isfinite(self.t)) or not np.all(np.isfinite(self.xyz)):
             raise ValueError("Nonfinite flight data")
+        if self.observed_velocity is not None:
+            self.observed_velocity = np.asarray(self.observed_velocity, float)
+            if self.observed_velocity.shape != self.xyz.shape or np.isinf(self.observed_velocity).any():
+                raise ValueError("Velocity observations must match the N x 3 positions")
         if not str(self.flight_id).strip() or "|" in self.flight_id:
             raise ValueError("Track ID is empty or contains reserved separator |")
         if not np.isfinite(self.max_gap_s) or self.max_gap_s <= 0:
@@ -76,7 +81,56 @@ class CPA:
     at_boundary: bool
 
 
-def forward_curve(track, observer, c=343.0, step_s=0.25):
+class NonSubsonicTrack(ValueError):
+    """The retarded-time model is inapplicable to this segment."""
+
+
+def emission_samples(track, c, step_s, atmosphere):
+    """Use the same time grid and kinematic checks for search and verification."""
+    te = np.linspace(track.t[0], track.t[-1], int(np.ceil((track.t[-1]-track.t[0])/step_s))+1)
+    position = track.position(te)
+    velocity = track.velocity(te)
+    if np.any(np.linalg.norm(velocity, axis=1) >= c):
+        raise NonSubsonicTrack("Model only supports subsonic tracks")
+    flow = None if atmosphere is None else flow_coefficients(atmosphere, te, position, velocity)
+    return te, position, velocity, flow
+
+
+def flow_coefficients(atmosphere, times, position, velocity):
+    """Prepare path-averaged wind and sound speed once per flight in ENU."""
+    c, wind = atmosphere.path_mean(times, position[:, 2])
+    if np.any(np.linalg.norm(velocity-wind, axis=1) >= c):
+        raise NonSubsonicTrack("Flight is not subsonic relative to the supplied atmosphere")
+    return wind, c*c-np.einsum("ij,ij->i", wind, wind)
+
+
+def travel_delay(delta, c, flow):
+    """Positive root of |delta + wind*delay| = sound_speed*delay."""
+    squared = np.einsum("...i,...i->...", delta, delta)
+    if flow is None:
+        return np.sqrt(squared)/c
+    wind, denominator = flow
+    projected = np.einsum("...i,...i->...", delta, wind)
+    return (projected+np.sqrt(projected**2+denominator*squared))/denominator
+
+
+def received_samples(te, delta, velocity, c, flow):
+    """Return arrival times and pitch ratios at uniformly spaced emissions."""
+    delay = travel_delay(delta, c, flow)
+    if np.any(delay <= 0):
+        return None
+    if flow is None:
+        rate = np.einsum("ij,ij->i", delta, velocity)/(delay*c*c)
+    else:
+        # Different heights and hours see different winds. Differentiate
+        # the complete path delay, including changes in the atmosphere.
+        rate = np.gradient(delay, te[1]-te[0], edge_order=2 if len(te)>2 else 1)
+        if np.any(rate <= -1) or np.any(np.diff(te+delay) <= 0):
+            return None
+    return te+delay, 1/(1+rate)
+
+
+def forward_curve(track, observer, c=343.0, step_s=0.25, *, atmosphere=None):
     """Parameterize by emission time, then map to reception time.
 
     t_receive = t_emit + R(t_emit)/c
@@ -85,17 +139,11 @@ def forward_curve(track, observer, c=343.0, step_s=0.25):
     """
     if not np.all(np.isfinite([c, step_s])) or c <= 0 or step_s <= 0:
         raise ValueError("Sound speed and sampling step must be positive")
-    te = np.linspace(track.t[0], track.t[-1], int(np.ceil((track.t[-1]-track.t[0])/step_s))+1)
-    delta = track.position(te)-_observer_vector(observer)
-    r = np.linalg.norm(delta, axis=1)
-    v = track.velocity(te)
-    if np.any(r <= 0) or np.any(np.linalg.norm(v, axis=1) >= c):
-        raise ValueError("Zero range, supersonic source, or invalid interpolation")
-    rdot = np.einsum("ij,ij->i", delta, v)/r
-    arrival = te+r/c
-    if not np.all(np.diff(arrival) > 0):
-        raise ValueError("Nonmonotone arrival mapping")
-    return Curve(arrival, 1/(1+rdot/c), te)
+    te, position, velocity, flow = emission_samples(track, c, step_s, atmosphere)
+    samples = received_samples(te, position-_observer_vector(observer), velocity, c, flow)
+    if samples is None or not np.all(np.diff(samples[0]) > 0):
+        raise ValueError("Zero range or nonmonotone arrival mapping")
+    return Curve(*samples, te)
 
 
 def _observer_vector(observer):

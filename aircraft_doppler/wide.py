@@ -9,28 +9,22 @@ import pandas as pd
 from .artifacts import file_sha256 as _sha256
 from .audio import make_spectrogram, read_audio
 from .benchmark import STFT_SETTINGS, XYZ, _write_json
-from .detection import FIELD_BANDS_HZ, InsufficientEvidence, detect_field_events, detect_two_events_among_distractors
-from .io import load_candidates, load_inputs, load_tracks
+from .detection import (InsufficientEvidence, detect_field_events,
+                        detect_two_events_among_distractors, select_disjoint)
+from .harmonics import HARMONIC_BAND_HZ, SINGLE_BAND_HZ, WINDOWS_S
+from .io import load_inputs
+from .matching import (
+    CLOCK_BASINS, CLOCK_HALF_S, CLOCK_STEP_S, CLOCKS, LOCAL_HALF_S, LOCAL_STEP_S,
+    MAX_FIELD_EVENTS, MAX_SPAN_M, NEAR_BEST_MSE_HZ2, PAIR_MSE_GAP_HZ2, SOUND_MPS,
+    STAGES, TRACE_RMSE_LIMIT_HZ, BudgetExceeded, Profile, _deadline_check, _score_batch,
+)
 from .search import _time_offsets
+from .stability import check_stability, fit_pair
 
 PROFILE = "synthetic-wide-v2"
-SOUND_MPS = 343.
 EDGE_M = 5000
 SURVEY_M = 500
-CLOCK_HALF_S = 80
-CLOCK_STEP_S = 1.
-MAX_FIELD_EVENTS = 4
-LOCAL_HALF_S = 1.
-LOCAL_STEP_S = .125
-CLOCK_BASINS = 2
-TRACE_RMSE_LIMIT_HZ = .85
-NEAR_BEST_MSE_HZ2 = .0064
-PAIR_MSE_GAP_HZ2 = .0064
-MAX_SPAN_M = 400.
-# Spatial mode caps apply in addition to retained viable per-pair centers.
-STAGES = ((100, 600, 7, 2.0), (25, 250, 6, 0.5))
-CLOCKS = np.arange(-CLOCK_HALF_S,CLOCK_HALF_S + CLOCK_STEP_S/2,CLOCK_STEP_S)
-LOCAL_OFFSETS = np.arange(-LOCAL_HALF_S,LOCAL_HALF_S + LOCAL_STEP_S/2,LOCAL_STEP_S)
+FIELD_STFT = dict(window_s=1., hop_s=.25, fft_s=2., fmin=40, fmax=850)
 PROGRAM_SETTINGS = {"bounds_xy_m": [[-EDGE_M,EDGE_M],[-EDGE_M,EDGE_M]], "height_m": 0,
                     "survey_spacing_m": SURVEY_M, "clock_global_bounds_s": [-CLOCK_HALF_S,CLOCK_HALF_S],
                     "clock_global_step_s": CLOCK_STEP_S, "clock_global_offsets": len(CLOCKS),
@@ -45,179 +39,8 @@ PROGRAM_SETTINGS = {"bounds_xy_m": [[-EDGE_M,EDGE_M],[-EDGE_M,EDGE_M]], "height_
                     "pair_gap_hz2": PAIR_MSE_GAP_HZ2, "maximum_support_span_m": MAX_SPAN_M}
 
 
-class BudgetExceeded(RuntimeError):
-    """Cooperative deadline checked between candidate positions, and before each case."""
-
-
-def _deadline_check(deadline):
-    if deadline is not None and perf_counter() >= deadline:
-        raise BudgetExceeded("Wall-clock budget reached; no unfinished case is counted as verified.")
-
-
 def _points(rows):
     return [tuple(int(v) for v in row) for row in rows]
-
-
-def _trace_loss(curve, obs, band, offsets, coverage=None):
-    """Profile f0 analytically within the audio-only band for each clock."""
-    arrival, ratio = curve
-    absolute = offsets[:,None]+obs[:,0]
-    start, stop = coverage if coverage is not None else (obs[0,0], obs[-1,0])
-    valid = (offsets >= arrival[0]-start) & (offsets <= arrival[-1]-stop)
-    losses = np.full(len(offsets), np.inf)
-    f0 = np.full(len(offsets), np.nan)
-    if valid.any():
-        q = np.interp(absolute[valid],arrival,ratio)
-        f = np.clip(np.einsum('ij,j->i',q,obs[:,1])/np.einsum('ij,ij->i',q,q),*band)
-        err = q*f[:,None]-obs[:,1]
-        losses[valid] = np.einsum('ij,ij->i',err,err)/obs.shape[0]
-        f0[valid] = f
-    return losses, f0
-
-
-def _minima(v):
-    left = np.r_[np.inf,v[:-1]]
-    right = np.r_[v[1:],np.inf]
-    mins = np.flatnonzero(np.isfinite(v) & (v <= left) & (v <= right))
-    return mins[np.argsort(v[mins],kind="stable")]
-
-
-class Profile:
-    def __init__(self, tracks, events, deadline=None, *, trace_override=None,
-                 clock_center_s=0., clock_half_s=CLOCK_HALF_S):
-        if not 1 <= len(events) <= MAX_FIELD_EVENTS:
-            raise ValueError(f"The ridge profile needs one to {MAX_FIELD_EVENTS} events")
-        self.event_groups = tuple(combinations(range(len(events)), min(2, len(events))))
-        self.pair_columns = ["flight_pair"] + (["audio_pair"] if len(events) > 2 else [])
-        scored_count = min(2, len(events))
-        if not np.isfinite(clock_center_s) or not np.isfinite(clock_half_s) or clock_half_s < 0:
-            raise ValueError("Invalid clock center or half width")
-        self.traces = ([np.asarray(event.trace_points,float) for event in events]
-                       if trace_override is None else trace_override)
-        self.bands = [e.f0_hz[:2] for e in events]
-        self.allowed_engines = [e.allowed_engines for e in events]
-        self.coverage = ([None] * len(events) if trace_override is None else [e.window_s for e in events])
-        self.clock_center = clock_center_s
-        self.clock_half = clock_half_s
-        self.clock_lo, self.clock_hi = clock_center_s - clock_half_s, clock_center_s + clock_half_s
-        self.clocks = clock_center_s + _time_offsets(clock_half_s, CLOCK_STEP_S)
-        self.fields = [*XYZ, "loss_hz2", "flight_pair", "clock_offset_s",
-                       *(f"event_{i}_loss_hz2" for i in range(1, scored_count + 1)),
-                       *(f"event_{i}_source_hz" for i in range(1, scored_count + 1)), *self.pair_columns[1:]]
-        self.flights = []
-        for track in tracks:
-            t = np.linspace(track.t[0],track.t[-1],int(np.ceil((track.t[-1]-track.t[0])/.25))+1)
-            velocity = track.velocity(t)
-            if (np.linalg.norm(velocity,axis=1) >= SOUND_MPS).any():
-                raise ValueError("Model only supports subsonic tracks")
-            self.flights.append((track.flight_id, track.aircraft_id or track.flight_id,
-                                 track.engine, t, track.position(t), velocity))
-        self.cache = {}
-        self.deadline = deadline
-        self.audit = {"tracks_input":len(self.flights), "positions_scored":0, "pairs_scored":0,
-                      "global_clock_pair_hypotheses_with_coverage":0, "local_clock_pair_hypotheses_with_coverage":0}
-
-    def at(self, pos):
-        if pos in self.cache:
-            return self.cache[pos]
-        _deadline_check(self.deadline)
-        curves = {}
-        options = [{} for _ in self.traces]
-        for fid,aid,engine,te,p,v in self.flights:
-            # A necessary independent precheck, not dependent on ground truth,
-            # a guessed CPA, or a presumed aircraft identity.
-            d = p[[0,-1]]-pos
-            if not any(start+self.clock_center+self.clock_half >= te[0]+np.linalg.norm(d[0])/SOUND_MPS and
-                       stop+self.clock_center-self.clock_half <= te[-1]+np.linalg.norm(d[-1])/SOUND_MPS
-                       for obs,cover in zip(self.traces,self.coverage)
-                       for start,stop in [cover if cover is not None else (obs[0,0],obs[-1,0])]):
-                continue
-            delta = p-pos
-            slant = np.linalg.norm(delta,axis=1)
-            if np.any(slant == 0):
-                continue
-            ratio = 1/(1+np.einsum('ij,ij->i',delta,v)/(slant*SOUND_MPS))
-            curve = te+slant/SOUND_MPS, ratio
-            # The curve is monotonically increasing for every subsonic track.
-            for i,(obs,band) in enumerate(zip(self.traces,self.bands)):
-                if engine not in self.allowed_engines[i]:
-                    continue
-                coverage = self.coverage[i] or (obs[0,0], obs[-1,0])
-                lower = max(self.clock_lo, curve[0][0] - coverage[0])
-                upper = min(self.clock_hi, curve[0][-1] - coverage[1])
-                if lower > upper:
-                    continue
-                total, f = _trace_loss(curve,obs,band,self.clocks,self.coverage[i])
-                options[i][fid] = aid,total,f,lower,upper
-                curves[fid] = curve
-        rows = []
-        for indices in self.event_groups:
-            for choice in product(*(options[i].items() for i in indices)):
-                ids, matches = zip(*choice)
-                aircraft, losses, sources, lower, upper = zip(*matches)
-                if len(set(aircraft)) < len(ids):
-                    continue
-                features = tuple((fid, self.traces[i], self.bands[i], self.coverage[i])
-                                 for fid, i in zip(ids, indices))
-                sources_pair = (",".join(map(str, indices)),) if "audio_pair" in self.pair_columns else ()
-                scores = np.mean(losses, axis=0)
-                self.audit["global_clock_pair_hypotheses_with_coverage"] += int(np.isfinite(scores).sum())
-                minima = _minima(scores)
-                if not len(minima):
-                    common_start, common_end = max(lower), min(upper)
-                    if common_start > common_end:
-                        continue
-                    segments = max(2, 2 * int(np.ceil((common_end-common_start)/(2*LOCAL_STEP_S))))
-                    offsets = np.unique(np.linspace(common_start, common_end, segments + 1))
-                    profiled = [_trace_loss(curves[fid], trace, band, offsets, coverage)
-                                for fid, trace, band, coverage in features]
-                    local_losses, local_sources = zip(*profiled)
-                    total = np.mean(local_losses, axis=0)
-                    self.audit["local_clock_pair_hypotheses_with_coverage"] += int(np.isfinite(total).sum())
-                    winner = int(np.argmin(total))
-                    if np.isfinite(total[winner]):
-                        rows.append((*pos, total[winner], "|".join(ids), offsets[winner],
-                                     *(loss[winner] for loss in local_losses),
-                                     *(source[winner] for source in local_sources), *sources_pair))
-                    continue
-                i = minima[0]
-                best = (scores[i], self.clocks[i], *(loss[i] for loss in losses), *(f[i] for f in sources))
-                basins = []
-                for i in minima:
-                    clock = self.clocks[i]
-                    if any(abs(clock-previous) <= 2*LOCAL_HALF_S for previous in basins):
-                        continue
-                    basins.append(clock)
-                    offsets = clock + LOCAL_OFFSETS
-                    offsets = offsets[(self.clock_lo <= offsets) & (offsets <= self.clock_hi)]
-                    profiled = [_trace_loss(curves[fid], trace, band, offsets, coverage)
-                                for fid, trace, band, coverage in features]
-                    losses_local, sources_local = zip(*profiled)
-                    total = np.mean(losses_local, axis=0)
-                    self.audit["local_clock_pair_hypotheses_with_coverage"] += int(np.isfinite(total).sum())
-                    j = int(np.argmin(total))
-                    if total[j] < best[0]:
-                        best = (total[j], offsets[j], *(v[j] for v in losses_local), *(f[j] for f in sources_local))
-                    if len(basins) == CLOCK_BASINS:
-                        break
-                rows.append((*pos, best[0], "|".join(ids), *best[1:], *sources_pair))
-        self.audit["positions_scored"] += 1
-        self.audit["pairs_scored"] += len(rows)
-        self.cache[pos] = rows
-        return rows
-
-    def _table(self, rows):
-        return pd.DataFrame(rows,columns=self.fields).sort_values(
-            ["loss_hz2","x_m","y_m","flight_pair"],kind="stable").reset_index(drop=True)
-
-    def table(self, points):
-        return self._table([row for pos in points for row in self.at(pos)])
-
-    def cached_table(self, points=None):
-        """Rank completed position scores without running any more search."""
-        if points is None:
-            points = self.cache
-        return self._table([row for pos in points for row in self.cache[pos]])
 
 
 def _modes(table, points, spacing, limit, radius, pair_margin, *, edge_m=EDGE_M):
@@ -261,10 +84,18 @@ def _grid(points, score_table):
     return table.merge(per_point,on=XYZ,how="left",validate="1:1")
 
 
-def _score_stage(scorer, points, output, spacing):
+def _score_stage(scorer, points, output, spacing, pool=None):
     """Export only genuinely attempted cells, including an interrupted stage."""
     path = output / f"grid_{spacing}m.csv"
     try:
+        if pool is not None:
+            todo = [p for p in points if p not in scorer.cache]
+            batches = (todo[i:i+16] for i in range(0, len(todo), 16))
+            for rows, changes in pool.map(_score_batch, batches):
+                scorer.cache.update(rows)
+                for key, count in changes.items():
+                    scorer.audit[key] += count
+                _deadline_check(scorer.deadline)
         table = scorer.table(points)
     except BudgetExceeded:
         completed = [point for point in points if point in scorer.cache]
@@ -287,21 +118,82 @@ def _best_fit(table, event_count):
                                   for i in range(1, event_count + 1)]}
 
 
-def _clip_event(path, channel, offset_s, deadline):
+def _compare_audio_pairs(table, traces):
+    """Compare fractional errors across different audio windows.
+
+    For a fixed pair the divisor is constant, so geometry, clock, identity,
+    and all absolute error limits stay in measured Hz. A shallow sweep
+    should not win just because it varies less in the first place.
+    """
+    spread = [max(TRACE_RMSE_LIMIT_HZ, np.std(t[:, 1])) for t in traces]
+    power = {f"{a},{b}": spread[a]*spread[b] for a, b in combinations(range(len(traces)), 2)}
+    relative = table.loss_hz2 / table.audio_pair.map(power)
+    # Pruning preserves every row under the absolute release threshold. If
+    # nothing is that close retain the lowest raw error as a diagnostic.
+    viable = table.loss_hz2 <= TRACE_RMSE_LIMIT_HZ**2
+    if not viable.any():
+        return table, table.loss_hz2
+    best = relative[viable].idxmin()
+    # Express cross-pair proximity on the winning pair's own Hz² scale.
+    score = relative * power[table.at[best, "audio_pair"]]
+    order = score.where(viable, np.inf).sort_values(kind="stable").index
+    return table.loc[order], score.loc[order]
+
+
+def _field_halo(scorer, table, points, edge_m):
+    """Finish a narrowly supported region interrupted by a refinement seam."""
+    step = STAGES[-1][0]
+    fine = set(points)
+    while True:
+        ranked, score = (_compare_audio_pairs(table, scorer.traces) if "audio_pair" in table
+                         else (table, table.loss_hz2))
+        loss = ranked.iloc[0].loss_hz2
+        if loss > TRACE_RMSE_LIMIT_HZ**2:
+            break
+        near = ranked.loc[score <= loss+NEAR_BEST_MSE_HZ2, XYZ].drop_duplicates().to_numpy()
+        if np.max(abs(near)) >= edge_m or np.linalg.norm(np.ptp(near, axis=0)) > MAX_SPAN_M:
+            break
+        missing = set(_refine(_points(near), step, step, edge_m=edge_m))-fine
+        if not missing:
+            break
+        fine.update(missing)
+        scorer.table(sorted(missing))
+        table = scorer.cached_table()
+    return sorted(fine), table
+
+
+def _clip_events(path, channel, deadline, max_events, offset_s=0.):
     sample_rate, audio, duration = read_audio(path, channel=channel, include_duration=True)
-    spec = make_spectrogram(audio, sample_rate, **STFT_SETTINGS)
+    # Keep peak memory independent of the duration of a long spectrogram.
+    # Overlap by more than a full pass, then deduplicate in recording time.
+    chunk = 600*sample_rate
+    stride = chunk-120*sample_rate
+    proposals = []
+    audit = {"supported_proposals": [], "rejected": []}
+    for start in range(0, len(audio), stride):
+        _deadline_check(deadline)
+        spec = make_spectrogram(audio[start:start+chunk], sample_rate, **FIELD_STFT)
+        spec.t += start/sample_rate
+        events, block = detect_field_events(spec, SOUND_MPS, max_events=max_events)
+        del spec
+        proposals.extend(zip(events, block["selected"], strict=True))
+        for key in audit:
+            audit[key].extend(block[key])
+        if start+chunk >= len(audio):
+            break
     _deadline_check(deadline)
-    events, audit = detect_field_events(spec, SOUND_MPS, max_events=1)
+    selected = select_disjoint(proposals, max_events) if len(audio) > chunk else proposals
+    audit["selected"] = [diag for _, diag in selected]
     shifted = [replace(event, window_s=tuple(t + offset_s for t in event.window_s),
                        cpa_audio_s=event.cpa_audio_s + offset_s,
                        trace_points=(np.asarray(event.trace_points) + [offset_s, 0]).tolist())
-               for event in events]
-    return shifted, {**audit, "clip_start_offset_s": offset_s}, duration, float(np.median(np.diff(spec.f)))
+               for event, _ in selected]
+    return shifted, {**audit, "clip_start_offset_s": offset_s}, duration
 
 
 def infer(audio_path, tracks_path, points_path, output, *, deadline=None, hardened=False, channel=0,
           field_detection=False, second_audio_path=None, clip_gap_s=None, edge_m=EDGE_M,
-          clock_half_s=CLOCK_HALF_S, tracks_provider=None):
+          clock_half_s=CLOCK_HALF_S, tracks_provider=None, workers=1):
     """Inference receives no scene ID, source frequencies, event picks, or truth."""
     start = perf_counter()
     output = Path(output)
@@ -310,9 +202,10 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
         raise ValueError("Choose an empty output directory")
     if (tracks_path is None) == (tracks_provider is None):
         raise ValueError("Supply a local track path or a track provider")
-    paths = {"wav": Path(audio_path), "candidates": Path(points_path)}
+    paths = {"wav": Path(audio_path)}
     if tracks_path is not None:
         paths["tracks"] = Path(tracks_path)
+        paths["candidates"] = Path(points_path)
     if second_audio_path is not None:
         paths["second_wav"] = Path(second_audio_path)
     settings = {**PROGRAM_SETTINGS, "bounds_xy_m": [[-edge_m, edge_m], [-edge_m, edge_m]],
@@ -320,50 +213,58 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
                 "clock_global_offsets": len(_time_offsets(clock_half_s, CLOCK_STEP_S))}
     report = {"profile":"synthetic-wide-v3-blocked" if hardened else PROFILE,"status":"abstained","settings":settings,
               "inputs_sha256":{k:_sha256(v) for k,v in paths.items()}}
-    if field_detection or second_audio_path is not None:
-        report.update(profile="field-wide-edge-aware-v1", settings={
-            **settings, "field_detector_bands_hz": FIELD_BANDS_HZ,
-            "field_detector_edge_half_windows_s": [12, 20, 32],
+    field = field_detection or second_audio_path is not None
+    if field:
+        report.update(profile="field-wide-v2", settings={
+            **{k: v for k, v in settings.items() if not k.startswith("clock_local_")},
+            "clock_global_step_s": LOCAL_STEP_S,
+            "clock_global_offsets": round(2 * clock_half_s / LOCAL_STEP_S) + 1,
+            "stft": FIELD_STFT,
+            "single_tone_band_hz": SINGLE_BAND_HZ,
+            "harmonic_base_band_hz": HARMONIC_BAND_HZ,
+            "field_detector_windows_s": WINDOWS_S,
         })
     def finish():
         report["inference_wall_s"] = round(perf_counter()-start,3)
         _write_json(output/"inference.json",report)
         return report
 
+    lattice = range(-edge_m, edge_m + 1, SURVEY_M)
+    candidates = list(product(lattice, lattice, (0,)))
     if tracks_provider is None:
         tracks, point_table, frame = load_inputs(paths["tracks"], paths["candidates"])
-    else:
-        point_table, frame = load_candidates(paths["candidates"], return_frame=True)
-    candidates = _points(point_table[XYZ].to_numpy())
-    lattice = range(-edge_m, edge_m + 1, SURVEY_M)
-    expected = set(product(lattice, lattice, (0,)))
-    if frame != "cartesian" or set(candidates) != expected or not np.allclose(
-            point_table[XYZ],candidates,rtol=0,atol=0):
-        raise ValueError(f"Wide search requires the full {2 * edge_m / 1000:g} × {2 * edge_m / 1000:g} km lattice")
+        supplied = _points(point_table[XYZ].to_numpy())
+        if frame != "cartesian" or set(supplied) != set(candidates) or not np.allclose(
+                point_table[XYZ], supplied, rtol=0, atol=0):
+            raise ValueError(f"Wide search requires the full {2 * edge_m / 1000:g} × {2 * edge_m / 1000:g} km lattice")
+        candidates = supplied
     try:
         _deadline_check(deadline)
+        # Zero padding refines the peak grid, not the resolving power of a
+        # one-second observation. Use the native spacing for the noise floor.
+        hz_bin = 1/FIELD_STFT["window_s"]
         if second_audio_path is not None:
-            first, first_audit, first_duration, hz_bin = _clip_event(paths["wav"], channel, 0., deadline)
+            first, first_audit, first_duration = _clip_events(paths["wav"], channel, deadline, 1)
             if clip_gap_s < first_duration:
                 raise ValueError("--clip-gap-s must not be shorter than the first clip (the clips must not overlap)")
-            second, second_audit, second_duration, _ = _clip_event(paths["second_wav"], channel, clip_gap_s, deadline)
+            second, second_audit, second_duration = _clip_events(paths["second_wav"], channel, deadline, 1, clip_gap_s)
             events = first + second
             detections = [dict(proposal, clip=clip) for clip, audit in enumerate((first_audit, second_audit), 1)
                           for proposal in audit["selected"]]
             audio_audit = {"selected": detections, "clips": [first_audit, second_audit]}
             report.update(clip_durations_s=[first_duration, second_duration],
                           recording_duration_s=first_duration + second_duration)
+        elif field_detection:
+            events, audio_audit, duration = _clip_events(paths["wav"], channel, deadline, MAX_FIELD_EVENTS)
+            detections = audio_audit["selected"]
+            report["recording_duration_s"] = duration
         else:
             sr, audio = read_audio(paths["wav"], channel=channel)
             report["recording_duration_s"] = len(audio) / sr
             spec = make_spectrogram(audio, sr, **STFT_SETTINGS)
             del audio
             _deadline_check(deadline)
-            if field_detection:
-                events, audio_audit = detect_field_events(spec, SOUND_MPS, max_events=MAX_FIELD_EVENTS)
-                detections = audio_audit["selected"]
-            else:
-                events, detections, audio_audit = detect_two_events_among_distractors(spec, SOUND_MPS)
+            events, detections, audio_audit = detect_two_events_among_distractors(spec, SOUND_MPS)
             hz_bin = float(np.median(np.diff(spec.f)))
             del spec
     except BudgetExceeded as error:
@@ -382,13 +283,20 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
     _write_json(output/"detected_events.json",[asdict(e) for e in events])
     use_traces = None
     if hardened and len(events) >= 2:
-        from .corroboration import (SETTINGS as HOLD_SETTINGS, MIN_TRAIN_OBSERVATIONS,
+        from .corroboration import (SETTINGS as HOLD_SETTINGS, MIN_TRAIN_OBSERVATIONS, MAX_SHAPE_RMSE_RATIO,
                                     MIN_HELDOUT_BLOCKS, split_trace, check_locked_hypothesis)
         report["corroboration_settings"] = {**HOLD_SETTINGS,"require_full_track_coverage_and_disjoint_windows":True}
+        if field:
+            report["corroboration_settings"].update(
+                jitter_min_sample_spacing_s=FIELD_STFT["window_s"], native_frequency_spacing_hz=hz_bin,
+                short_pass_split={"below_s": 48., "center_quantiles": [1/6, .5, 5/6],
+                                  "block_s": 4., "guard_s": 1., "min_center_spacing_s": 8.},
+                max_audio_only_rmse_ratio=MAX_SHAPE_RMSE_RATIO,
+                heldout_rmse_limit_hz=TRACE_RMSE_LIMIT_HZ, block_median_error_limit_hz=TRACE_RMSE_LIMIT_HZ)
         if any(first.window_s[1] >= second.window_s[0] for first, second in zip(events, events[1:])):
             report["abstention_reasons"] = ["Detected events overlap and are not independent evidence"]
             return finish()
-        use_traces,held_blocks = zip(*(split_trace(event.trace_points) for event in events))
+        use_traces,held_blocks = zip(*(split_trace(event.trace_points, field=field) for event in events))
         report["corroboration_observations"] = [{"fit_frames":len(fit),"verification_blocks":len(held)}
                                                 for fit,held in zip(use_traces,held_blocks)]
         eligible = [i for i, fit in enumerate(use_traces) if len(fit) >= MIN_TRAIN_OBSERVATIONS
@@ -404,6 +312,7 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
             audio_audit["eligible_ridge_indices"] = eligible
     else:
         eligible = list(range(len(events)))
+    atmosphere = None
     if tracks_provider is not None:
         # Request tracks only after audio has yielded an eligible search.
         provided = tracks_provider(report)
@@ -412,15 +321,21 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
                 report.update(status="archive_no_tracks",
                               abstention_reasons=["The archive returned no usable tracks for this region and time"])
             return finish()
-        tracks, provided_frame = load_tracks(provided, return_frame=True)
-        if provided_frame != frame:
-            raise ValueError("Track and candidate coordinate frames disagree")
-        report["inputs_sha256"]["tracks"] = _sha256(provided)
+        tracks, atmosphere = provided
+        if atmosphere is not None:
+            report["settings"]["propagation"] = "GFS, straight paths with path-averaged wind and temperature"
     report["input_track_ids"] = sorted(t.flight_id for t in tracks)
-    scorer = Profile(tracks, events, deadline, trace_override=use_traces, clock_half_s=clock_half_s)
+    scorer = Profile(tracks, events, deadline, trace_override=use_traces, clock_half_s=clock_half_s,
+                     field=field, atmosphere=atmosphere)
+    if field:
+        report["audit"] = scorer.audit
+        if not scorer.flights:
+            report["abstention_reasons"] = ["No usable subsonic flight segments in this catalogue"]
+            return finish()
+    pool = scorer.pool(workers) if workers > 1 else None
     try:
         stage_points = [candidates]
-        table = _score_stage(scorer, candidates, output, SURVEY_M)
+        table = _score_stage(scorer, candidates, output, SURVEY_M, pool)
         report["stage_audit"] = [{"spacing_m":SURVEY_M,"positions":len(candidates),
                                   "feasible_positions":len(table.drop_duplicates(XYZ)),
                                   "audit_cumulative":dict(scorer.audit)}]
@@ -433,10 +348,15 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
             reference = set(q for stage in stage_points for q in stage if all(v%previous_step==0 for v in q))
             centers = _modes(table,reference,previous_step,limit,radius,pair_margin,edge_m=edge_m)
             points = _refine(centers,step,radius,edge_m=edge_m)
-            stage = _score_stage(scorer, points, output, step)
+            stage = _score_stage(scorer, points, output, step, pool)
             stage_points.append(points)
             all_points = sorted(set(q for group in stage_points for q in group))
             table = scorer.table(all_points)
+            if field and len(events) >= 2 and k == len(STAGES)-1:
+                refined, table = _field_halo(scorer, table, points, edge_m)
+                if len(refined) > len(points):
+                    stage_points[-1] = points = refined
+                    stage = _score_stage(scorer, points, output, step)
             report["stage_audit"].append({"spacing_m":step,"positions":len(points),
                                           "feasible_positions":len(stage.drop_duplicates(XYZ)),
                                           "centers_xyz_m":[list(q) for q in centers],
@@ -449,7 +369,13 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
             report["best_fit_diagnostic"] = best
         finish()
         raise
+    finally:
+        if pool is not None:
+            pool.shutdown(cancel_futures=True)
 
+    comparison = table.loss_hz2
+    if field and "audio_pair" in table:
+        table, comparison = _compare_audio_pairs(table, scorer.traces)
     table.to_csv(output/"final_scores.csv",index=False)
     by_pair = table.drop_duplicates(["flight_pair", "audio_pair"] if "audio_pair" in table else "flight_pair")
     by_pair.to_csv(output/"best_per_pair.csv",index=False)
@@ -463,7 +389,7 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
         audio_audit["matched_ridge_indices"] = [eligible[i] for i in selected]
         report["audio_event_separation_s"] = round(
             events[selected[1]].cpa_audio_s - events[selected[0]].cpa_audio_s, 3)
-    near = table[table.loss_hz2 <= win.loss_hz2+NEAR_BEST_MSE_HZ2].drop_duplicates(XYZ)
+    near = table[comparison <= win.loss_hz2+NEAR_BEST_MSE_HZ2].drop_duplicates(XYZ)
     span = np.ptp(near[["x_m","y_m"]].to_numpy(float),axis=0)
     edge = bool((abs(near[["x_m","y_m"]]) == edge_m).any().any())
     span_too_wide = np.linalg.norm(span) > MAX_SPAN_M
@@ -471,13 +397,25 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
     fine = set(stage_points[-1])
     complete = all((p[0]+dx,p[1]+dy,p[2]) in fine for p in near[XYZ].itertuples(index=False,name=None)
                    for dx,dy in ((0,0),(step,0),(-step,0),(0,step),(0,-step)))
-    rmses = np.sqrt(win[["event_1_loss_hz2","event_2_loss_hz2"]].to_numpy(float))
     # Other independent flyover pairs may legitimately support the same place.
     # The spatial span tests all their fits; identity uncertainty compares only
     # competing aircraft assignments to the *same* chosen audio windows.
-    same_audio = by_pair[by_pair.audio_pair == win.audio_pair] if "audio_pair" in by_pair else by_pair
-    pair_gap = float(same_audio.iloc[1].loss_hz2-win.loss_hz2) if len(same_audio) > 1 else None
+    same_audio = table[table.audio_pair == win.audio_pair] if "audio_pair" in table else table
+    identities = same_audio.drop_duplicates("flight_pair")
+    pair_gap = float(identities.iloc[1].loss_hz2-win.loss_hz2) if len(identities) > 1 else None
     pair_ambiguous = pair_gap is not None and pair_gap < PAIR_MSE_GAP_HZ2
+    clock_edge = abs(win.clock_offset_s) >= clock_half_s
+    if field and complete and not (edge or span_too_wide or clock_edge or pair_ambiguous):
+        try:
+            win = fit_pair(scorer, selected, win, edge_m)
+        except BudgetExceeded as error:
+            report.update(status="timed_out", abstention_reasons=[str(error)],
+                          audit=dict(scorer.audit), best_fit_diagnostic=_best_fit(table, 2))
+            finish()
+            raise
+        clock_edge = abs(win.clock_offset_s) >= clock_half_s-1.e-6
+        edge = bool(max(abs(win.x_m), abs(win.y_m)) >= edge_m-1.e-6)
+    rmses = np.sqrt(win[["event_1_loss_hz2","event_2_loss_hz2"]].to_numpy(float))
     reasons = []
     if max(rmses) > TRACE_RMSE_LIMIT_HZ:
         reasons.append("At least one event exceeds the absolute ridge RMSE limit")
@@ -487,22 +425,34 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
         reasons.append("Near-best sampled points span too wide an area for a single point estimate")
     if not complete and not edge:
         reasons.append("Near-best sampled points lack a complete final neighborhood")
-    if abs(win.clock_offset_s) >= clock_half_s:
+    if clock_edge:
         reasons.append("Best clock offset reaches the global uncertainty bound")
     report.update({"audit":dict(scorer.audit),
-                   "best_fit_diagnostic":_best_fit(table, min(2, len(events))),
-                   "number_of_feasible_pairs":len(by_pair),
+                   "best_fit_diagnostic":_best_fit(win.to_frame().T, 2),
+                   ("retained_pair_count" if field else "number_of_feasible_pairs"):len(by_pair),
                    "pair_gap_hz2":pair_gap,"pair_ambiguous":bool(pair_ambiguous),
                    "near_best_grid":{"span_xy_m":span.tolist(),"point_count":len(near),
                                      "boundary":edge, "fine_neighborhood_complete":bool(complete)},
                    "abstention_reasons":reasons})
     if hardened:
         report["corroboration"],outside = check_locked_hypothesis(
-            win, tracks, [use_traces[i] for i in selected], [held_blocks[i] for i in selected], SOUND_MPS, hz_bin)
+            win, tracks, [use_traces[i] for i in selected], [held_blocks[i] for i in selected], SOUND_MPS, hz_bin,
+            atmosphere=atmosphere, window_s=FIELD_STFT["window_s"] if field else None,
+            max_rmse_hz=TRACE_RMSE_LIMIT_HZ if field else None)
         reasons.extend(outside)
         # Make track-identity ambiguity a release gate, not merely a missing tag.
         if pair_ambiguous:
             reasons.append("Near-tied track pairs do not identify the two sources")
+        if field and not reasons:
+            try:
+                report["stability"], conflicts = check_stability(
+                    scorer, selected, win, same_audio, [held_blocks[i] for i in selected], candidates, edge_m)
+                reasons.extend(conflicts)
+                _deadline_check(deadline)
+            except BudgetExceeded as error:
+                report.update(status="timed_out", abstention_reasons=[str(error)])
+                finish()
+                raise
     if not reasons:
         if hardened:
             report["evidence_grade"] = "conditional_on_supplied_track_catalogue"

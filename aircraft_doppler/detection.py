@@ -1,39 +1,15 @@
-"""Audio-only initialization for the controlled two-flyover benchmark.
-
-This is a bounded, isolated, descending-tone detector, not a general
-classifier. No candidate positions or track times enter detection.
-"""
+"""Audio-only pitch tracking. No candidate positions or flight times enter discovery."""
 import numpy as np
 from scipy.ndimage import gaussian_filter1d, percentile_filter
 from scipy.signal import find_peaks
+from .corroboration import MIN_HELDOUT_BLOCKS, MIN_TRAIN_OBSERVATIONS, split_trace
+from .harmonics import _ridge, field_traces
 from .measurement import fit_ideal_trace
 from .search import Event
 
 
 class InsufficientEvidence(ValueError):
     """The benchmark cannot justify a point estimate."""
-
-
-def _ridge(evidence, bin_step, frame_step):
-    """Viterbi-style maximum-support path with modest slope/continuity cost."""
-    n_freq, n_time = evidence.shape
-    shifts = range(-round(5 * frame_step / bin_step), round(1.0 * frame_step / bin_step) + 1)
-    # Positive delta means a higher current bin than the previous one.
-    scores = evidence[:, 0]
-    previous = np.empty((n_time, n_freq), dtype=np.int32)
-    for col in range(1, n_time):
-        options = np.full((len(shifts), n_freq), -np.inf)
-        for i, delta in enumerate(shifts):
-            start, end = max(0, delta), min(n_freq, n_freq + delta)
-            options[i, start:end] = scores[start-delta:end-delta] - 0.16 * abs(delta)
-        idx = np.argmax(options, axis=0)
-        previous[col] = np.arange(n_freq) - np.asarray(shifts)[idx]
-        scores = options[idx, np.arange(n_freq)] + evidence[:, col]
-    result = np.empty(n_time, dtype=int)
-    result[-1] = np.argmax(scores)
-    for col in range(n_time - 1, 0, -1):
-        result[col-1] = previous[col, result[col]]
-    return result
 
 
 def _detect_two_events(spec, sound_speed_mps=343.0, *, reject_bad_candidates=False):
@@ -123,15 +99,22 @@ def _characterize_peak(spec, audio_db, evidence, f, dt, peak, sound_speed_mps, *
     cpa = fit["delayed_cpa_audio_s"]
     if not fit["success"] or fit["rmse_hz"] > 2.75 or not t[0]+5 < cpa < t[-1]-5:
         raise InsufficientEvidence("Audio-only initial fit is weak or one-sided")
-    f0 = fit["f0_hz"]
-    event = Event(window_s=(float(t[0]), float(t[-1])), cpa_audio_s=cpa,
-                        f0_hz=(max(1, f0-5), f0+5, 0.2),
-                        speed_mps=(0, sound_speed_mps), slant_m=(0, 12000),
-                        trace_points=np.column_stack((t, measured)).tolist(), trace_sigma_hz=0.75,
-                        allowed_engines=("propeller", "jet", "unknown"))
+    event = _event(np.column_stack((t, measured)), fit, sound_speed_mps)
     diagnostics = {"tonal_peak_audio_s":float(center), "supported_fraction":float(np.mean(good)),
                         "drop_hz":drop_hz, "observations":int(len(t)), "initial_ideal_fit":fit}
     return event, diagnostics
+
+
+def _event(trace, fit, sound_speed, *, field=False):
+    f0 = fit["f0_hz"]
+    # A turn, climb or a partly clipped pass can bias the ideal straight-line
+    # source estimate. Allow the measured flight geometry to correct it.
+    margin = max(5., .10*f0) if field else 5.
+    return Event(window_s=(float(trace[0, 0]), float(trace[-1, 0])),
+                 cpa_audio_s=fit["delayed_cpa_audio_s"], f0_hz=(max(1, f0-margin), f0+margin, .2),
+                 speed_mps=(0, sound_speed), slant_m=(0, 12000),
+                 trace_points=trace.tolist(), trace_sigma_hz=.75,
+                 allowed_engines=("propeller", "jet", "unknown"))
 
 
 def detect_two_events(spec, sound_speed_mps=343.0):
@@ -145,33 +128,18 @@ def detect_two_events_among_distractors(spec, sound_speed_mps=343.0):
     return _detect_two_events(spec, sound_speed_mps, reject_bad_candidates=True)
 
 
-FIELD_BANDS_HZ = ((60, 200), (150, 350), (275, 450))
+def select_disjoint(proposals, max_events):
+    """Prefer verifiable sweeps over fragments; never count two harmonics as passes."""
+    def rank(proposal):
+        event, diag = proposal
+        train, blocks = split_trace(event.trace_points, field=True)
+        eligible = len(train) >= MIN_TRAIN_OBSERVATIONS and len(blocks) >= MIN_HELDOUT_BLOCKS
+        # Break close calls in favour of simultaneous independently audible
+        # overtones, rather than a single louder spectral peak.
+        return eligible, diag["audio_quality"] * (1 + diag.get("harmonic_agreement", 0.))
 
-
-def detect_field_events(spec, sound_speed_mps=343.0, *, edge_aware=True, max_events=2):
-    """Select ranked disjoint ridges using audio alone and fixed bands."""
-    proposals, rejected = [], []
-    for low, high in FIELD_BANDS_HZ:
-        f, audio_db, evidence, dt, peaks = _find_tonal_peaks(spec, low, high)
-        windows = [(int(peak), 32) for peak in peaks]
-        if edge_aware:
-            for half_window in (12, 20, 32):
-                edge_offset = round(half_window / dt)
-                if 2 * edge_offset + 1 < len(spec.t):
-                    windows.extend(((edge_offset, half_window), (len(spec.t) - 1 - edge_offset, half_window)))
-        for peak, half_window in dict.fromkeys(windows):
-            band = {"band_hz": [low, high], "center_audio_s": float(spec.t[peak]), "half_window_s": half_window}
-            try:
-                event, diag = _characterize_peak(spec, audio_db, evidence, f, dt, peak,
-                                                 sound_speed_mps, half_window_s=half_window)
-            except InsufficientEvidence as error:
-                rejected.append({**band, "reason": str(error)})
-                continue
-            fit = diag["initial_ideal_fit"]
-            quality = diag["supported_fraction"] * diag["drop_hz"] / (fit["f0_hz"] * (1 + fit["rmse_hz"]))
-            proposals.append((quality, event, {**diag, **band, "audio_quality": quality}))
     selected = []
-    for _, event, diag in sorted(proposals, key=lambda proposal: -proposal[0]):
+    for event, diag in sorted(proposals, key=rank, reverse=True):
         if any(abs(event.cpa_audio_s-other.cpa_audio_s) < 55
                or max(event.window_s[0], other.window_s[0]) <= min(event.window_s[1], other.window_s[1])
                for other, _ in selected):
@@ -179,9 +147,16 @@ def detect_field_events(spec, sound_speed_mps=343.0, *, edge_aware=True, max_eve
         selected.append((event, diag))
         if len(selected) == max_events:
             break
-    selected.sort(key=lambda item: item[0].cpa_audio_s)
+    return sorted(selected, key=lambda item: item[0].cpa_audio_s)
+
+
+def detect_field_events(spec, sound_speed_mps=343.0, *, max_events=2):
+    """Rank independent passes without access to timestamps, positions or tracks."""
+    proposals = [(_event(trace, diag["initial_ideal_fit"], sound_speed_mps, field=True), diag)
+                 for trace, diag in field_traces(spec, sound_speed_mps)]
+    selected = select_disjoint(proposals, max_events)
     return [event for event, _ in selected], {
         "selected": [diag for _, diag in selected],
-        "supported_proposals": [diag for _, _, diag in proposals],
-        "rejected": rejected,
+        "supported_proposals": [diag for _, diag in proposals],
+        "rejected": [],
     }

@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import numpy as np
 import pandas as pd
+from .archive import MOTION_COLUMNS, checked_gap_limit, motion_ecef
 from .physics import Track, geodetic_to_ecef
 from .search import Event, SearchSettings
 
@@ -40,7 +41,8 @@ def _normalize_frame(data):
 
 
 def load_tracks(path, max_gap_s=15, *, return_frame=False):
-    data = (pd.read_csv(path, dtype={"flight_id": "string", "aircraft_id": "string"})
+    data = (pd.read_csv(path, dtype={"flight_id": "string", "aircraft_id": "string"},
+                        float_precision="round_trip")
             if Path(path).suffix.lower() != ".parquet" else load_table(path))
     data, frame = _normalize_frame(data)
     required = {"flight_id", "time_s", "x_m", "y_m", "z_m"}
@@ -68,8 +70,13 @@ def load_tracks(path, max_gap_s=15, *, return_frame=False):
             if len(ids) > 1:
                 raise ValueError(f"Inconsistent aircraft_id in {fid}")
             aircraft_id = next(iter(ids), None)
+        gap = checked_gap_limit(group, max_gap_s) if frame == "ecef" else max_gap_s
+        motion = None
+        if frame == "ecef" and set(MOTION_COLUMNS).issubset(group):
+            motion = motion_ecef(group.latitude.to_numpy(), group.longitude.to_numpy(),
+                                 group[list(MOTION_COLUMNS)].to_numpy(float))
         tracks.append(Track(str(fid), group.time_s.to_numpy(), group[["x_m", "y_m", "z_m"]].to_numpy(),
-                            engine, max_gap_s, aircraft_id))
+                            engine, gap, aircraft_id, motion))
     return (tracks, frame) if return_frame else tracks
 
 

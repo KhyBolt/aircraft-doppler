@@ -1,38 +1,75 @@
 # Aircraft Audio Geolocation
 
-Aircraft Doppler estimates where you recorded two planes flying overhead. It compares the drop in pitch as each plane passes with what you’d expect from nearby flight tracks.
+Where was a recording made? If the microphone stayed in one spot and caught two aircraft flying past, the change in pitch can help narrow it down. Give the tool a rough area and start time. It finds the flyovers in the audio and downloads nearby flight history automatically.
+
+**This is an experiment.** A pair of audible planes often gives too little evidence for a location. The [field tests](benchmarks/field-validation.md) count missed recordings and wrong answers alongside distances for accepted estimates.
 
 ## Install
 
-From the repository root, run `python -m pip install -r requirements-verified.txt` with Python 3.12. PCM WAV files work directly; MP3 and MP4 need [FFmpeg](https://ffmpeg.org/download.html).
-
-## Analyze a local recording
-
-Use a single audio or video file you have permission to analyze, recorded from one spot with two or more audible flyovers. The tool finds up to four distinct Doppler pitch curves from the audio itself, then looks for the best-fitting pair in nearby flight tracks. You don’t need to mark the flyovers or identify the planes.
+Use Python 3.12. From the repository root, run `python -m venv .venv` once. Activate it with `.\.venv\Scripts\Activate.ps1` in PowerShell or `source .venv/bin/activate` on macOS and Linux. Then run
 
 ```sh
-python -m aircraft_doppler locate --audio recording.mp4 --start-utc 2026-06-01T14:00:00Z --time-radius-s 120 --area-center 40.00 -105.25 1600 --area-width-km 8 --output runs/local
+python -m pip install -c requirements-verified.txt ".[media]"
 ```
 
-- **Timing:** The search covers two minutes either side of the recording’s approximate UTC start.
-- **Area:** Here the square is 8 km wide. Give its center as latitude, longitude and recorder height in metres above the WGS84 ellipsoid.
-- **Flight history:** By default the command fetches historical regional ADS-B tracks from the [public adsb.lol archive hosted on ClickHouse’s staging service](https://github.com/ClickHouse/adsb.exposed#data-source). It sends the geographic bounds and UTC interval, not the audio/video. It uses geometric (ellipsoid) heights only and supports completed UTC days from 2023 onward, for windows up to 30 hours. Coverage and availability vary. Use `--tracks regional.csv` to work offline or use your own normalized catalogue.
-- **Result:** Open `runs/local/result-map.html` in a browser. If there’s a match, the map marks the best fit; `inference.json` says whether the checks support it. Use a new or empty output folder each time.
+This installs the solver and an FFmpeg fallback for common audio and video formats. PCM WAV works with the base install (`"."`). There’s no flight database to set up or API key to enter.
+
+## Analyze a recording
+
+Choose a recording you have permission to analyze. Keep the original speed and timing. Separated flyovers with a steady engine tone are easiest to use. Near an airport, overlapping traffic, turns and engine power changes can make the same sound fit several locations.
+
+```sh
+python -m aircraft_doppler locate --audio recording.mp4 --start-utc 2026-06-01T14:00:00Z --area-center 40.00 -105.25 1600 --save-tracks --output runs/local
+```
+
+1. Replace the filename and the time of the **first audio sample**. Include the time zone. The default search goes 80 seconds either side. Use `--time-radius-s 120` for two minutes.
+2. Replace the three area values with the center latitude, longitude and estimated recorder height in metres above the WGS84 ellipsoid. The default square is 10 km wide. Use `--area-width-km 20` if needed. Larger searches can take longer than the default two minutes. `--max-seconds 540` allows up to nine minutes of search time.
+3. Open `result-map.html` in the new output folder. Use a fresh folder for each run.
+
+**Two files from the same spot?** Supply the earlier one first. Add `--second-audio later.wav --second-start-utc 2026-06-01T14:12:30Z` or give the time between file starts with `--second-audio later.wav --clip-gap-s 750`. The clips must be disjoint and share the same clock error.
+
+## Reading the result
+
+Open `runs/local/result-map.html`. A supported estimate is conditional on the flights in the archive, the supplied area and height, and the model of sound travel. An unverified fit is for diagnosis only. It can be kilometres off.
+
+The command exits with 0 when `inference.json` has `"status": "supported_under_model"` and an `estimated_lat_lon`. Otherwise it exits with 2. Check `abstention_reasons` for an incomplete search, missing history, conflicting flights or a poor match to the audio. The terminal shows a short summary. Use `--json` or redirect stdout for the full report.
+
+## Flight data and privacy
+
+The audio stays on your computer. When there is a pitch trace to check, the tool sends the padded region and UTC interval to [ClickHouse’s public adsb.lol index](https://github.com/ClickHouse/adsb.exposed#data-source). Use completed UTC days from 2023 onward and at most 30 hours including padding. Some areas, dates and aircraft have no usable tracks. `--save-tracks` keeps the filtered flight segments in `tracks.csv` for reuse. The map starts offline. Turning on USGS tiles requests the displayed area in your browser.
+
+For noncommercial use, `--weather auto` adds historical wind and temperature from [Open-Meteo](https://open-meteo.com/en/docs/historical-forecast-api) and saves `weather.json`. This shares the center rounded to two decimal places and UTC dates with that service. Otherwise the model uses still air at 343 m/s. Weather can help or hurt. An unavailable requested weather profile stops the estimate.
+
+To repeat a run **offline**, replace `--save-tracks` with `--tracks runs/local/tracks.csv`, use a new output folder and, if applicable, replace `--weather auto` with `--weather runs/local/weather.json`. Use the same area and time window. Keep the output folder private if it contains sensitive locations, times or nearby tracks.
 
 <details>
-<summary>Advanced and offline inputs</summary>
+<summary>Using a different flight catalogue</summary>
 
-Use `--tracks regional.csv` to skip the archive and supply tracks offline.
-
-Use `flight_id,time_s,latitude,longitude,altitude_ellipsoid_m`, with time in Unix UTC seconds and height in WGS84 ellipsoid metres. Include tracks covering the recording across the time window, allowing for sound travel time. Split tracks at gaps over 15 seconds; give each segment a new `flight_id` and keep the same `aircraft_id` for segments of the same plane.
-
-If the flyovers are in separate, non-overlapping files from the same spot, pass the earlier one to `--audio` and add `--second-audio second.wav --clip-gap-s 180` (the number of seconds between the file starts).
+Supply a CSV with columns `flight_id,time_s,latitude,longitude,altitude_ellipsoid_m`. Times are Unix UTC seconds. Use WGS84 coordinates and ellipsoid metres. Include extra time for sound travel and clock uncertainty. Give each continuous segment its own `flight_id` and add a common `aircraft_id` for segments of one plane. Split gaps over 15 seconds. The built-in exporter may retain intervals up to 20 seconds when speed, direction, climb rate and displacement agree at both ends. Leave its extra columns in place.
 
 </details>
 
-## Field recordings
+## Try two published phone recordings
 
-In [Livermore](https://khybolt.github.io/doppler/#livermore), the tool searched a day of flight tracks using pitch from the study recordings. The right flights ranked first out of 12,215 pairs with track coverage. The best fit was about 405 m from the study’s phone. The [full-day replay](benchmarks/livermore-replay.md) gives the inputs, checks and results.
+From the repository root, fetch the [Livermore WAV files](benchmarks/livermore-inputs.md) and run the normal command with automatic tracks and weather. The example uses a 10 km square and a clock uncertainty of ±80 seconds.
+
+```sh
+python -m benchmarks.livermore_inputs
+python -m aircraft_doppler locate --audio runs/livermore-input/N9393T_R02_2026-05-17T22-03-02.336Z.wav --second-audio runs/livermore-input/N86LP_R01_2026-05-17T22-20-09.578Z.wav --start-utc 2026-05-17T22:03:02.336Z --second-start-utc 2026-05-17T22:20:09.578Z --area-center 37.693388889 -121.820361111 90 --weather auto --save-tracks --output runs/phone
+```
+
+Open `runs/phone/result-map.html`. In our run, two pitch traces and 145 flight segments gave `supported_under_model` about 67 m from the [study phone](https://khybolt.github.io/doppler/#livermore). The public data services can change. The [earlier full-day replay](benchmarks/livermore-replay.md) used a different search and ranked the right flights first out of 12,215 pairs.
+
+<details>
+<summary>Replay that phone example offline</summary>
+
+Keep both WAVs and the files saved by the first run. This command reads everything from disk.
+
+```sh
+python -m aircraft_doppler locate --audio runs/livermore-input/N9393T_R02_2026-05-17T22-03-02.336Z.wav --second-audio runs/livermore-input/N86LP_R01_2026-05-17T22-20-09.578Z.wav --start-utc 2026-05-17T22:03:02.336Z --second-start-utc 2026-05-17T22:20:09.578Z --area-center 37.693388889 -121.820361111 90 --weather runs/phone/weather.json --tracks runs/phone/tracks.csv --output runs/replay
+```
+
+</details>
 
 [Source credits and data rights](RIGHTS.md)
 
@@ -42,6 +79,8 @@ In [Livermore](https://khybolt.github.io/doppler/#livermore), the tool searched 
 <summary>Developer references</summary>
 
 Run the bundled example with `python demo_replay.py --output runs/demo` (choose an empty directory). Run the offline test suite with `python -m unittest discover -s tests`; set `LIVERMORE_AUDIO_DIR` to the two original WAVs to include the study-audio check.
+
+[Recording tests and reproducible waveform trials](benchmarks/field-validation.md)
 
 [Bundled test replay](demo_replay.py) · [Generated inputs](example/) · [Saved result](evidence/summary.json) · [Control scorecard](evidence/scorecard.csv)
 
