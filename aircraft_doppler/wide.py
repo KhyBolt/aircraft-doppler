@@ -1,4 +1,5 @@
 """Offline ridge fitting on a bounded square search lattice."""
+import __main__
 from dataclasses import asdict, replace
 from itertools import combinations, product
 from pathlib import Path
@@ -7,9 +8,9 @@ import json
 import numpy as np
 import pandas as pd
 from .artifacts import file_sha256 as _sha256
-from .audio import make_spectrogram, read_audio
+from .audio import audio_channels, make_spectrogram, read_audio
 from .benchmark import STFT_SETTINGS, XYZ, _write_json
-from .detection import (InsufficientEvidence, detect_field_events,
+from .detection import (InsufficientEvidence, can_verify, detect_field_events,
                         detect_two_events_among_distractors, select_disjoint)
 from .harmonics import HARMONIC_BAND_HZ, SINGLE_BAND_HZ, WINDOWS_S
 from .io import load_inputs
@@ -163,27 +164,41 @@ def _field_halo(scorer, table, points, edge_m):
     return sorted(fine), table
 
 
-def _clip_events(path, channel, deadline, max_events, offset_s=0.):
-    sample_rate, audio, duration = read_audio(path, channel=channel, include_duration=True)
+def _channel_events(audio, sample_rate, index, deadline, max_events, audit):
     # Keep peak memory independent of the duration of a long spectrogram.
     # Overlap by more than a full pass, then deduplicate in recording time.
     chunk = 600*sample_rate
     stride = chunk-120*sample_rate
-    proposals = []
-    audit = {"supported_proposals": [], "rejected": []}
     for start in range(0, len(audio), stride):
         _deadline_check(deadline)
         spec = make_spectrogram(audio[start:start+chunk], sample_rate, **FIELD_STFT)
         spec.t += start/sample_rate
         events, block = detect_field_events(spec, SOUND_MPS, max_events=max_events)
         del spec
-        proposals.extend(zip(events, block["selected"], strict=True))
-        for key in audit:
-            audit[key].extend(block[key])
+        for key in ("supported_proposals", "rejected"):
+            audit[key].extend(dict(diag, channel=index) for diag in block[key])
+        for event, diag in zip(events, block["selected"], strict=True):
+            yield event, dict(diag, channel=index)
         if start+chunk >= len(audio):
             break
     _deadline_check(deadline)
-    selected = select_disjoint(proposals, max_events) if len(audio) > chunk else proposals
+
+
+def _clip_events(path, channel, deadline, max_events, offset_s=0.):
+    sample_rate = 2000
+    audit = {"supported_proposals": [], "rejected": [], "channels_checked": []}
+    selected = []
+    with audio_channels(path, sample_rate, channel) as (duration, channels):
+        for index, audio in channels:
+            audit["channels_checked"].append(index)
+            selected.extend(_channel_events(audio, sample_rate, index, deadline, max_events, audit))
+            # Both channels share a clock. Never count an echo or another
+            # harmonic of the same pass in the other channel as a second plane.
+            if len(selected) > 1:
+                selected = select_disjoint(selected, max_events)
+            del audio
+            if sum(can_verify(event) for event, _ in selected) >= min(2, max_events):
+                break
     audit["selected"] = [diag for _, diag in selected]
     shifted = [replace(event, window_s=tuple(t + offset_s for t in event.window_s),
                        cpa_audio_s=event.cpa_audio_s + offset_s,
@@ -339,7 +354,11 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
         if not scorer.flights:
             report["abstention_reasons"] = ["No usable subsonic flight segments in this catalogue"]
             return finish()
-    pool = scorer.pool(workers) if workers > 1 else None
+    # Workers started by spawn need a real script they can import. A piped
+    # Python session on Windows advertises "<stdin>" and can hang on startup.
+    script = getattr(__main__, "__file__", None)
+    parallel = workers > 1 and script and not str(script).startswith("<")
+    pool = scorer.pool(workers) if parallel else None
     try:
         stage_points = [candidates]
         table = _score_stage(scorer, candidates, output, SURVEY_M, pool)

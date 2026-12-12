@@ -1,4 +1,5 @@
 """Reproducible STFT and bilinear, equal-duration curve scoring."""
+from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 import math
@@ -104,42 +105,48 @@ def _resample(sr: int, x: np.ndarray, target_rate: int, channel: int) -> np.ndar
     return result
 
 
-def read_audio(path, target_rate=2000, channel=0, *, include_duration=False):
-    """Read PCM WAV or the first media audio stream, optionally returning native duration."""
+@contextmanager
+def audio_channels(path, target_rate=2000, channel=None):
+    """Decode once and resample a selected channel, or the stereo pair on demand."""
     path = Path(path)
     if not isinstance(target_rate, (int, np.integer)) or target_rate < 1:
         raise ValueError("Target sample rate must be a positive integer")
-    if not isinstance(channel, (int, np.integer)) or channel < 0:
+    if channel is not None and (not isinstance(channel, (int, np.integer)) or channel < 0):
         raise ValueError("Audio channel must be a nonnegative integer")
     if not path.is_file():
         raise ValueError(f"Audio input file does not exist or is not a regular file: {path}")
 
-    def convert(sr, samples):
-        try:
-            signal = _resample(sr, samples, target_rate, channel)
-            if include_duration:
-                return target_rate, signal, len(samples)/sr
-            return target_rate, signal
-        finally:
-            # An exception can hold the array in its traceback. Windows needs
-            # this handle released before the temporary WAV can be removed.
-            if isinstance(samples, np.memmap):
-                samples._mmap.close()
-
-    if path.suffix.lower() == ".wav":
-        try:
+    with ExitStack() as stack:
+        decoded = None
+        if path.suffix.lower() == ".wav":
             try:
-                decoded = wavfile.read(path, mmap=True)
-            except ValueError:  # 24-bit PCM cannot be memory-mapped.
-                decoded = wavfile.read(path)
-        except (ValueError, EOFError):
-            pass
-        else:
-            return convert(*decoded)
-    with tempfile.TemporaryDirectory() as tmp:
-        out = Path(tmp) / "decoded.wav"
-        _decode_media(path, out)
-        return convert(*wavfile.read(out, mmap=True))
+                try:
+                    decoded = wavfile.read(path, mmap=True)
+                except ValueError:  # 24-bit PCM cannot be memory-mapped.
+                    decoded = wavfile.read(path)
+            except (ValueError, EOFError):
+                pass
+        if decoded is None:
+            out = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "decoded.wav"
+            _decode_media(path, out)
+            decoded = wavfile.read(out, mmap=True)
+        sr, samples = decoded
+        if isinstance(samples, np.memmap):
+            # Windows needs this handle released before the temporary WAV can be removed.
+            stack.callback(samples._mmap.close)
+        count = 1 if samples.ndim == 1 else samples.shape[1]
+        choices = range(min(2, count)) if channel is None else (channel,)
+        yield len(samples)/sr, ((i, _resample(sr, samples, target_rate, i)) for i in choices)
+
+
+def read_audio(path, target_rate=2000, channel=0, *, include_duration=False):
+    """Read one channel of PCM WAV or the first media stream, with optional native duration."""
+    with audio_channels(path, target_rate, channel) as (duration, channels):
+        _, signal = next(channels)
+        if include_duration:
+            return target_rate, signal, duration
+        return target_rate, signal
+
 
 def make_spectrogram(x, sr, window_s=2.0, hop_s=0.25, fmin=40, fmax=700, *, fft_s=None):
     x = np.asarray(x)

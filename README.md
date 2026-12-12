@@ -28,6 +28,8 @@ python -m aircraft_doppler locate --audio recording.mp4 --start-utc 2026-06-01T1
 
 **Two files from the same spot?** Supply the earlier one first. Add `--second-audio later.wav --second-start-utc 2026-06-01T14:12:30Z` or give the time between file starts with `--second-audio later.wav --clip-gap-s 750`. The clips must be disjoint and share the same clock error.
 
+**Stereo recording?** The solver listens to the left channel first. If it needs another usable pass, it checks the right channel too. It can use one flight from each channel. Add `--channel 0` or `--channel 1` to use just one side.
+
 ## Reading the result
 
 Open `runs/local/result-map.html`. A supported estimate is conditional on the flights in the archive, the supplied area and height, and the model of sound travel. An unverified fit is for diagnosis only. It can be kilometres off.

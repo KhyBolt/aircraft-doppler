@@ -108,7 +108,7 @@ def _guidance(result, max_seconds):
     return "The best fit did not pass verification. Check the timing and try another pair of flyovers."
 
 
-def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=0, max_seconds=120,
+def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=None, max_seconds=120,
                      published_reference=None, second_audio=None, clip_gap_s=None,
                      area_width_km=2 * EDGE_M // 1000, time_radius_s=CLOCK_HALF_S, save_tracks=False,
                      weather=None, workers=1, second_start_utc=None):
@@ -248,6 +248,7 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=0
         grids = read_scored_grids(guarded)
 
     ridges = fit.get("audio_only_detection", fit.get("audio_audit", {}).get("accepted", []))
+    used = {item.get("channel", 0) for item in ridges}
     result = {
         "status": fit["status"] if fit["status"].startswith(("archive_", "weather_")) or fit["status"] == "timed_out" else "abstained",
         "supplied_start_utc": anchor.isoformat(),
@@ -255,7 +256,7 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=0
         "clock_half_width_s": time_radius_s,
         "area_center_lat_lon_ellipsoid_m": list(area_center),
         "area_width_m": 2 * edge_m,
-        "channel": channel,
+        "channel": next(iter(used)) if len(used) == 1 else channel,
         "recording_duration_s": fit.get("recording_duration_s"),
         "ridges_detected": None if fit["status"] == "timed_out" and "audio_audit" not in fit else len(ridges),
         "track_segments": len(catalogue),

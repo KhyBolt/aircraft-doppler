@@ -38,6 +38,18 @@ python -m benchmarks.field_trials --jobs 2 --wide --output runs/long.csv
 
 The long test maps the seven existing 27-minute scenes to WGS84 and uses the same `locate_recording` path as uploaded files. All four positions were within 12 m with the right flight pair. All three controls returned no position. The historical `benchmark-wide --profile guarded` command exercises a different search. It passed six of seven here, withholding the northwest case both before and after the changes.
 
+### Stereo and background noise
+
+We mixed simulated flyovers with background sound from the three development stations below. Each of 63 mixes ran as PCM WAV, MP3 or AAC in an M4A file. The 36 positive mixes contained two flights with matching tracks. The 27 controls had missing tracks, a time cut or no added aircraft.
+
+| Test | Two traces in positive mixes | Both flights correct and within 150 m | Locations on controls |
+| --- | ---: | ---: | ---: |
+| Mono | 36/36 | 22/36 | 0/27 |
+| Stereo, forced to channel 0 | 15/36 | 9/36 | 0/27 |
+| Same stereo files, automatic channels | 36/36 | 23/36 | 0/27 |
+
+The stereo cases deliberately included silence or noise on the left, one pass per side, duplicate channels and inverted polarity. These are stress tests. The difference depends on how often the first channel is unusable. The largest error among the 23 automatic estimates was 75 m. None of the other mixes returned a location. The unit tests include [a split recording and a duplicate pass](../tests/test_field_audio.py) that need no downloads.
+
 ## Recording tests for the first field revision
 
 These compare [the original search](https://github.com/KhyBolt/aircraft-doppler/tree/b3be97b) and the first frozen `field-wide-v2` search. The third column of results adds hourly wind and temperature to that same search. Each cell gives the number of locations returned within 1 km, followed by errors for those locations. No other locations were returned in these groups.

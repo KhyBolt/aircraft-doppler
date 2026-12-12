@@ -128,15 +128,19 @@ def detect_two_events_among_distractors(spec, sound_speed_mps=343.0):
     return _detect_two_events(spec, sound_speed_mps, reject_bad_candidates=True)
 
 
+def can_verify(event):
+    """Check that the trace has enough independent sections for both fitting and testing."""
+    train, blocks = split_trace(event.trace_points, field=True)
+    return len(train) >= MIN_TRAIN_OBSERVATIONS and len(blocks) >= MIN_HELDOUT_BLOCKS
+
+
 def select_disjoint(proposals, max_events):
     """Prefer verifiable sweeps over fragments; never count two harmonics as passes."""
     def rank(proposal):
         event, diag = proposal
-        train, blocks = split_trace(event.trace_points, field=True)
-        eligible = len(train) >= MIN_TRAIN_OBSERVATIONS and len(blocks) >= MIN_HELDOUT_BLOCKS
         # Break close calls in favour of simultaneous independently audible
         # overtones, rather than a single louder spectral peak.
-        return eligible, diag["audio_quality"] * (1 + diag.get("harmonic_agreement", 0.))
+        return can_verify(event), diag["audio_quality"] * (1 + diag.get("harmonic_agreement", 0.))
 
     selected = []
     for event, diag in sorted(proposals, key=rank, reverse=True):

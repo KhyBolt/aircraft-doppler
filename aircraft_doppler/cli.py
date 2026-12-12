@@ -88,7 +88,8 @@ def main():
                         help="Full side length of the search square in kilometres (default: 10)")
     locate.add_argument("--published-reference", type=float, nargs=2, metavar=("LAT", "LON"),
                         help="Optional deliberately published benchmark point, shown only on the result map")
-    locate.add_argument("--channel", type=int, default=0, help="Zero-based channel in the first audio stream")
+    locate.add_argument("--channel", type=int,
+                        help="Use only this channel (default: try 0, then 1 if more passes are needed)")
     locate.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1), metavar="1..16",
                         help="CPU processes to score locations (default up to 4). Use 1 on low-memory machines.")
     locate.add_argument("--max-seconds", type=int, default=120, choices=range(1, 541), metavar="1..540",

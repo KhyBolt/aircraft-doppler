@@ -13,7 +13,7 @@ import numpy as np
 from scipy.io import wavfile
 
 from aircraft_doppler.archive import ArchiveError, ArchiveTimeout
-from aircraft_doppler.audio import read_audio
+from aircraft_doppler.audio import _decode_media, audio_channels, read_audio
 from aircraft_doppler.benchmark import _write_json
 from aircraft_doppler.cli import main
 from aircraft_doppler.intake import _lat_lon, _local_frame, _utc
@@ -126,6 +126,17 @@ class AudioIntakeTests(unittest.TestCase):
                 rate, signal = read_audio(path, channel=channel)
                 self.assertAlmostEqual(peak(signal, rate), expected, delta=1)
                 self.assertAlmostEqual(len(signal) / rate, 3, delta=.15)
+
+    def test_both_channels_use_one_decode_and_one_native_duration(self):
+        mp3 = self.root / "both.mp3"
+        self.ffmpeg("-i", self.stereo, "-c:a", "libmp3lame", "-b:a", "48k", mp3)
+        with patch("aircraft_doppler.audio._decode_media", wraps=_decode_media) as decoder:
+            with audio_channels(mp3) as (duration, channels):
+                peaks = {i: round(peak(signal, 2000)) for i, signal in channels}
+            decoder.assert_called_once()
+            self.assertFalse(decoder.call_args.args[1].exists())
+        self.assertEqual(peaks, {0: 200, 1: 260})
+        self.assertAlmostEqual(duration, 3., delta=.15)
 
     def test_video_maps_first_audio_stream_even_if_later_stream_has_more_channels(self):
         video = self.root / "two-tracks.mp4"
@@ -304,7 +315,8 @@ class RecordingIntakeTests(unittest.TestCase):
             report = json.loads(stdout)
             self.assertEqual(report["outcome"], "candidate_found")
             self.assertEqual(report["ridges_detected"], 1)
-            self.assertEqual(report["audio_audit"]["selected"], [proposal])
+            self.assertEqual(report["audio_audit"]["selected"], [dict(proposal, channel=0)])
+            self.assertEqual(report["audio_audit"]["channels_checked"], [0])
             self.assertIn("same spot", report["guidance"])
             self.assertIsNotNone(report["diagnostic_candidate"])
             self.assertFalse(any(key.startswith("estimated_") for key in report))

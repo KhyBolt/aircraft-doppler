@@ -2,6 +2,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from scipy.io import wavfile
@@ -68,6 +69,29 @@ class FieldAudioTests(unittest.TestCase):
         events, _ = detect_field_events(make_spectrogram(audio, RATE, **FIELD_STFT))
         self.assertEqual(events, [])
 
+    def test_stereo_fallback_preserves_time_and_deduplicates_the_same_pass(self):
+        audio, _, _ = recording()
+        first = audio.copy()
+        first[110*RATE:] = 0.
+        with tempfile.TemporaryDirectory() as folder:
+            wav = Path(folder)/"duplicate.wav"
+            stereo = np.column_stack((first, -first))
+            wavfile.write(wav, RATE, np.rint(stereo*32767).astype(np.int16))
+            events, audit, duration = _clip_events(wav, None, None, 4)
+            self.assertEqual(audit["channels_checked"], [0, 1])
+            self.assertEqual(duration, len(audio)/RATE)
+            self.assertEqual(len(events), 1)
+            self.assertAlmostEqual(events[0].cpa_audio_s, 54., delta=2)
+
+            stereo[:, 0] = audio
+            wavfile.write(wav, RATE, np.rint(stereo*32767).astype(np.int16))
+            events, audit, _ = _clip_events(wav, None, None, 4)
+            self.assertEqual(audit["channels_checked"], [0])
+            self.assertEqual(len(events), 2)
+            events, audit, _ = _clip_events(wav, 1, None, 4)
+            self.assertEqual(audit["channels_checked"], [1])
+            self.assertEqual(len(events), 1)
+
     def test_pass_spanning_two_analysis_chunks_counts_once_on_the_recording_clock(self):
         clip, _, _ = recording()
         # Both ten-minute chunks see the first flyover in their overlap.
@@ -127,6 +151,19 @@ class FieldAudioTests(unittest.TestCase):
             self.assertEqual(result["status"], "supported_under_model", result["abstention_reasons"])
             self.assertLess(np.linalg.norm(result["estimated_enu_m"]-truth), 50)
             self.assertEqual(result["estimated_pair"], ["flight-0-0", "flight-1-0"])
+            split = np.zeros((len(audio), 2))
+            split[:110*RATE, 0] = audio[:110*RATE]
+            split[110*RATE:, 1] = audio[110*RATE:]
+            wavfile.write(wav, RATE, np.rint(split*32767).astype(np.int16))
+            with patch("__main__.__file__", "<stdin>", create=True), \
+                    patch("aircraft_doppler.wide.Profile.pool") as pool:
+                stereo = locate_recording(wav, tracks, START, (0, 0, 0), root/"split",
+                                          area_width_km=2, time_radius_s=15, workers=2)
+                pool.assert_not_called()
+            self.assertEqual(stereo["status"], "supported_under_model", stereo["abstention_reasons"])
+            self.assertLess(np.linalg.norm(stereo["estimated_enu_m"]-truth), 50)
+            self.assertEqual([d["channel"] for d in stereo["audio_audit"]["selected"]], [0, 1])
+            self.assertIsNone(stereo["channel"])
             wrong = locate_recording(wav, tracks, "2024-04-07T17:34:18Z", (0, 0, 0),
                                      root/"wrong", area_width_km=2, time_radius_s=15)
             self.assertEqual(wrong["status"], "abstained")
