@@ -76,6 +76,18 @@ def _route(seconds, mid, base, velocity, acceleration):
     return base+u*velocity+.5*u*u*acceleration
 
 
+def _substitute(seed, track):
+    """Nearby traffic following the same general course as an unlisted flight."""
+    rng = np.random.default_rng(seed+4545)
+    direction = rng.uniform(-np.pi, np.pi)
+    offset = rng.uniform(400, 1800)*np.array([np.sin(direction), np.cos(direction)])
+    dt = track[:, 0]-track[:, 0].mean()
+    # At the equator a degree in either direction is about 111 km.
+    track[:, 1:3] += (offset+dt[:, None]*rng.normal(0, 2, 2))/111300
+    track[:, 3] += rng.uniform(-180, 180)
+    track[:, 0] += rng.uniform(-6., 6.)
+
+
 def render(seed, kind):
     rng = np.random.default_rng(seed)
     observer = np.r_[rng.uniform(-700, 700, 2), 0.]
@@ -134,7 +146,13 @@ def render(seed, kind):
         if kind not in ("tone", "overtone", "ambiguous"):
             xyz[:, :2] = np.round(xyz[:, :2], 6)
             xyz[:, 2] = 7.62*np.rint(xyz[:, 2]/7.62)
-        rows.extend((label, EPOCH+s, *pos) for s, pos in zip(times, xyz, strict=True))
+        if kind == "substitute" and label == expected[1]:
+            alternate = np.column_stack((EPOCH+times, xyz))
+            _substitute(seed, alternate)
+            label = f"F{next(labels):02d}"
+            rows.extend((label, *row) for row in alternate)
+        else:
+            rows.extend((label, EPOCH+s, *pos) for s, pos in zip(times, xyz, strict=True))
     rng.shuffle(rows)
     samples = np.rint(np.clip(audio, -1., 1.)*32767).astype(np.int16)
     return samples, rows, (observer, clock, expected)
@@ -157,7 +175,7 @@ def trial(key):
     released = result["status"] == "supported_under_model"
     row = dict(seed=seed, kind=kind, ridges=result["ridges_detected"], status=result["status"],
                released=released, right_pair=None, distance_m=None, clock_error_s=None,
-               within_150m_with_pair=False, within_1km=False, false_release=kind in CONTROLS and released)
+               within_150m_with_pair=False, within_1km=False, false_release=kind not in PASSES and released)
     if released:
         distance = float(np.linalg.norm(result["estimated_enu_m"]-observer))
         error = datetime.fromisoformat(result["estimated_audio_start_utc"]).timestamp()-EPOCH-clock
@@ -205,7 +223,11 @@ def main():
     suite.add_argument("--seeds", nargs=2, metavar=("START", "STOP"), type=int,
                        help="Range of random seeds, excluding STOP (default 200 220)")
     suite.add_argument("--wide", action="store_true", help="Use the seven fixed 27-minute cases")
+    parser.add_argument("--substitute", action="store_true",
+                        help="Test a missing flight replaced by a similar trajectory, using --seeds")
     args = parser.parse_args()
+    if args.substitute and args.wide:
+        parser.error("The similar-trajectory test needs generated recordings")
     seeds = range(*args.seeds) if args.seeds else SEEDS
     if seeds.start < 0 or seeds.start >= seeds.stop:
         parser.error("Choose nonnegative seeds with START < STOP")
@@ -214,7 +236,8 @@ def main():
         from aircraft_doppler.wide_fixture import SCENES
         keys = [scene for scene in SCENES if scene.split != "pilot"]
     else:
-        keys = [(seed, kind) for kind in PASSES+CONTROLS for seed in seeds]
+        kinds = ("substitute",) if args.substitute else PASSES+CONTROLS
+        keys = [(seed, kind) for kind in kinds for seed in seeds]
     with args.output.open("x", newline="", encoding="utf-8") as out, ProcessPoolExecutor(args.jobs) as pool:
         rows = []
         for row in pool.map(wide_trial if args.wide else trial, keys):

@@ -1,6 +1,6 @@
 """Guarded temporal validation of locked track/location/clock hypotheses."""
 import numpy as np
-from .measurement import fit_ideal_trace
+from .measurement import fit_ideal_trace, ideal_received_frequency
 from .physics import forward_curve
 
 PERIOD_S = 16.0
@@ -14,6 +14,8 @@ MAX_NOISE_MULTIPLIER = 3.0
 MAX_SHAPE_RMSE_RATIO = 2.0
 MIN_PASS_FRACTION = .75
 BIN_FLOOR_FRACTION = .125
+PITCH_FLOOR_HZ = 1/16
+ALTERNATIVE_LOSS_RATIO = .8
 SETTINGS = {"period_s": PERIOD_S, "holdout_phase_s":[BLOCK_LO_S,BLOCK_HI_S],
             "guard_s":GUARD_S, "min_measured_frames_per_block":MIN_BLOCK_OBSERVATIONS,
             "min_heldout_blocks":MIN_HELDOUT_BLOCKS, "minimum_train_observations":MIN_TRAIN_OBSERVATIONS,
@@ -80,6 +82,23 @@ def training_jitter_hz(times, residuals, window_s):
     if len(diff) < 3:
         return 0.
     return float(1.4826*np.median(abs(diff-np.median(diff)))/np.sqrt(2))
+
+
+def _free_path_better(details, reference, blocks, sound_speed):
+    """Challenge a track against a straight flight fitted without the catalogue."""
+    t, hz = np.vstack(blocks).T
+    predicted = ideal_received_frequency(
+        t, reference["speed_mps"], reference["slant_cpa_m"], reference["f0_hz"],
+        reference["delayed_cpa_audio_s"], sound_speed)
+    simple = np.array([reference["rmse_hz"]**2, np.mean((hz-predicted)**2)])
+    actual = np.square([details["training_rmse_hz"], details["heldout_rmse_hz"]])
+    # Require a substantial gain in both splits. Weight the two tests
+    # equally and allow for the scatter in two noisy pitch measurements.
+    margin = max(PITCH_FLOOR_HZ**2, 2*details["training_jitter_hz"]**2)
+    gain = float(np.mean(actual-simple))
+    details.update(audio_only_heldout_rmse_hz=float(np.sqrt(simple[1])),
+                   audio_only_gain_hz2=gain, audio_only_margin_hz2=margin)
+    return gain > margin and np.all(simple < ALTERNATIVE_LOSS_RATIO*actual)
 
 
 def check_locked_hypothesis(winner, tracks, train, held, sound_speed, bin_spacing, *,
@@ -152,6 +171,8 @@ def check_locked_hypothesis(winner, tracks, train, held, sound_speed, bin_spacin
                 details["heldout_rmse_hz"] = float(np.sqrt(np.mean(np.square(errors))))
                 if details["heldout_rmse_hz"] > max_rmse_hz:
                     reasons.append(f"Event {i} exceeds the absolute RMSE limit on withheld audio")
+                if window_s is not None and _free_path_better(details, reference, blocks, sound_speed):
+                    reasons.append(f"Event {i} fits a free path better on both fitted and withheld audio")
         if fraction < MIN_PASS_FRACTION:
             reasons.append(f"Event {i} failed locked predictions on withheld audio ({fraction:.0%} blocks passed)")
     return reports,reasons

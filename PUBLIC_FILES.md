@@ -35,6 +35,7 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - benchmarks/crop_adsb.py
 - benchmarks/eclipse-505-protocol.md
 - benchmarks/eclipse_replay.py
+- benchmarks/field-audit.md
 - benchmarks/field-validation.md
 - benchmarks/field_trials.py
 - benchmarks/livermore-inputs.md
@@ -54,12 +55,17 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - evidence/field-expanded-v2.csv
 - evidence/field-expanded-v3.csv
 - evidence/field-original.csv
+- evidence/field-reserved-v3.csv
 - evidence/field-v2.csv
 - evidence/field-v3.csv
 - evidence/field-wide-v3.csv
 - evidence/grid_25m.csv
 - evidence/grid_500m.csv
 - evidence/scorecard.csv
+- evidence/substitute-dev-v3.csv
+- evidence/substitute-dev-v4.csv
+- evidence/substitute-test-v3.csv
+- evidence/substitute-test-v4.csv
 - evidence/summary.json
 - example/candidates.csv
 - example/synthetic.wav

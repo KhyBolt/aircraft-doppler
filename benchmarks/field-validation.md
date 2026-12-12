@@ -2,7 +2,9 @@
 
 A location counts only if the normal `locate` command returns `supported_under_model`. We score the published point after inference. A withheld fit, a partial search and a missing flight never count as hits. All distances below are horizontal.
 
-## Current search
+See the [follow-up evaluation](field-audit.md) for the latest tests on new recordings, incorrect timing and missing flights.
+
+## Earlier field-wide-v3 search
 
 The `field-wide-v3` search returned five locations on 17 pairs of phone recordings with weather enabled. **Twelve pairs still produced no location.** For those five estimates the errors were 54, 58, 67, 101 and 164 m. Both selected paths in each pair had observations within 100 m of the publisher's independently supplied tracks. That check does not prove identity.
 
@@ -19,16 +21,16 @@ The recording groups and reference positions are described below. These are repe
 
 ### Waveform checks
 
-Across the first 20 seeds and 50 additional seeds, the current search found two traces in 419 of 420 recordings with two flyovers. It returned 215 locations. All 215 identified the right pair, 211 were within 150 m and the largest error was 219 m. The median was 20 m among the returned locations. **All 70 recordings with sustained changes in engine pitch went unanswered.**
+Across the first 20 seeds and 50 additional seeds, the v3 search found two traces in 419 of 420 recordings with two flyovers. It returned 215 locations. All 215 identified the right pair, 211 were within 150 m and the largest error was 219 m. The median was 20 m among the returned locations. **All 70 recordings with sustained changes in engine pitch went unanswered.**
 
 | Search | Correct flights within 150 m | Returned locations on negative controls |
 | --- | ---: | ---: |
 | [First field revision](https://github.com/KhyBolt/aircraft-doppler/tree/5058c89) | 216/420 | 1/420 |
-| Current revision | 211/420 | 0/420 |
+| [Field-wide-v3](https://github.com/KhyBolt/aircraft-doppler/tree/38f0619) | 211/420 | 0/420 |
 
 The first revision accepted a recording with a 31-second cut and missed by 1.33 km. A broader check for inconsistent timing caught it. Checking alternatives also cost some correct answers. We used these cases to develop the checks. This table is a regression test and cannot predict the error rate in new recordings.
 
-Reproduce the [first 240](../evidence/field-v3.csv), [additional 600](../evidence/field-expanded-v3.csv) and [seven longer cases](../evidence/field-wide-v3.csv) from a clean checkout. The [earlier revision's additional cases](../evidence/field-expanded-v2.csv) use the same generated inputs.
+Reproduce the [first 240](../evidence/field-v3.csv), [additional 600](../evidence/field-expanded-v3.csv) and [seven longer cases](../evidence/field-wide-v3.csv) from a clean checkout of `38f0619`. The [earlier revision's additional cases](../evidence/field-expanded-v2.csv) use the same generated inputs.
 
 ```sh
 python -m benchmarks.field_trials --jobs 4 --output runs/first.csv

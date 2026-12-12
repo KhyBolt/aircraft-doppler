@@ -8,14 +8,13 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.optimize import least_squares
 
-from .corroboration import training_jitter_hz
+from .corroboration import ALTERNATIVE_LOSS_RATIO, PITCH_FLOOR_HZ, training_jitter_hz
 from .matching import (LOCAL_STEP_S, MAX_SPAN_M, NEAR_BEST_MSE_HZ2, PAIR_MSE_GAP_HZ2,
                        SOUND_MPS, STAGES, TRACE_RMSE_LIMIT_HZ, _clock_losses, _deadline_check)
 from .physics import received_samples
 
 STARTS_PER_ASSIGNMENT = 3
 SPLIT_CLOCK_STARTS = 6
-SPLIT_LOSS_RATIO = .8
 
 
 def _separated(starts, limit):
@@ -175,7 +174,7 @@ class _Pair:
             t = train[:, 0]
             err = pooled[:len(t)]
             sigma = training_jitter_hz(t, err, 1.)
-            limit = max(1/16, 2*sigma)
+            limit = max(PITCH_FLOOR_HZ, 2*sigma)
             reports.append({"median_absolute_error_hz": float(np.median(abs(pooled))),
                             "training_jitter_hz": float(sigma), "limit_hz": limit})
         return reports
@@ -287,7 +286,7 @@ def check_stability(profile, indices, winner, same_audio, held, positions, edge,
         original_held = pair.held_loss(fixed, held)
         split = fits[0]
         primary_failed = (
-            np.linalg.norm(split.xy-fixed.xy) > MAX_SPAN_M and split.cost < SPLIT_LOSS_RATIO*fixed.cost
+            np.linalg.norm(split.xy-fixed.xy) > MAX_SPAN_M and split.cost < ALTERNATIVE_LOSS_RATIO*fixed.cost
             and pair.held_loss(split, held) < original_held)
         if not primary_failed and distant:
             split = min(distant, key=lambda fit: fit.cost)
@@ -300,8 +299,8 @@ def check_stability(profile, indices, winner, same_audio, held, positions, edge,
             "training_mse_hz2": split.cost, "heldout_mse_hz2": separate_held,
             "shared_clock_heldout_mse_hz2": original_held,
         }
-        if primary_failed or (shift > MAX_SPAN_M and split.cost < SPLIT_LOSS_RATIO*fixed.cost
-                              and separate_held < SPLIT_LOSS_RATIO*original_held):
+        if primary_failed or (shift > MAX_SPAN_M and split.cost < ALTERNATIVE_LOSS_RATIO*fixed.cost
+                              and separate_held < ALTERNATIVE_LOSS_RATIO*original_held):
             reasons.append("Separate clocks predict the audio better at a distant position. Check for cuts or timing errors")
 
     # Do the same aircraft still win after accounting for a modest engine
@@ -337,13 +336,16 @@ def check_stability(profile, indices, winner, same_audio, held, positions, edge,
             reasons.append(f"A competing flight fit did not converge under changes in {label}")
         if changed or shift > MAX_SPAN_M:
             reasons.append(f"The flight assignment or location is sensitive to changes in {label}")
-    # With a known atmosphere test the original match. Otherwise first
-    # allow a common sound speed fitted on training data. This additional
-    # check can only veto the point, never move it or relax the locked tests.
-    audit["pitch_residuals"] = pair.pitch_residuals(diagnostic, held)
-    if profile.end_flow is None:
+    # The reported position, clock and source frequencies must themselves
+    # predict the peaks. Refitting the speed of sound also moves all three.
+    # That stress test can veto a fix, never rescue the reported fit.
+    audit["pitch_residuals"] = pair.pitch_residuals(fixed, held)
+    checks = list(audit["pitch_residuals"])
+    if diagnostic is not fixed:
         audit["effective_sound_speed_mps"] = diagnostic.sound_mps
-    if any(r["median_absolute_error_hz"] > r["limit_hz"] for r in audit["pitch_residuals"]):
+        audit["sound_speed_pitch_residuals"] = pair.pitch_residuals(diagnostic, held)
+        checks.extend(audit["sound_speed_pitch_residuals"])
+    if any(r["median_absolute_error_hz"] > r["limit_hz"] for r in checks):
         reasons.append("A persistent pitch error exceeds the measured short-term scatter")
     audit["consistent"] = not reasons
     return audit, reasons

@@ -70,6 +70,33 @@ class GuardedCorroborationTests(unittest.TestCase):
         self.assertEqual(report[0]["passing_fraction"], 1.)
         self.assertTrue(any("audio-only" in msg for msg in reasons))
 
+    def test_sub_bin_disagreement_must_persist_on_unseen_frames(self):
+        t = np.arange(-60., 61., 2.)
+        track = Track("a", t, np.column_stack((85*t, 1600.+0*t, 1100.+0*t)))
+        curve = forward_curve(track, (0., 0., 0.))
+        frames = np.arange(-35., 40., .25)
+        trace = np.column_stack((frames, np.interp(frames, curve.arrival_s, curve.ratio)*120))
+        train, blocks = split_trace(trace, field=True)
+        win = pd.Series(dict(x_m=0., y_m=0., z_m=0., flight_pair="a", clock_offset_s=0.,
+                             event_1_source_hz=120.10))
+
+        def check():
+            return check_locked_hypothesis(
+                win, [track], [train], [blocks], 343., 1., window_s=1., max_rmse_hz=.85)
+
+        report, reasons = check()
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("free path", reasons[0])
+        self.assertLess(report[0]["audio_only_heldout_rmse_hz"], .01)
+        # Make the held blocks agree with the physical path instead. The
+        # independent audio-only curve must remain locked to the training tone.
+        for block in blocks:
+            block[:, 1] *= 120.10/120
+        report, reasons = check()
+        self.assertFalse(reasons)
+        self.assertGreater(report[0]["audio_only_heldout_rmse_hz"], .08)
+        self.assertLess(report[0]["heldout_rmse_hz"], 1.e-8)
+
     def test_noisy_blocks_do_not_make_an_arbitrary_match_pass(self):
         t = np.arange(-60., 61., 2.)
         tr = Track("a", t, np.column_stack((85*t, 1600.+0*t, 1100.+0*t)))

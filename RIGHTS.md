@@ -46,10 +46,14 @@ Weather data are credited to Open-Meteo under
 wind vectors and path averages locally. The public endpoint used here is
 for [noncommercial use](https://open-meteo.com/en/terms).
 
-The [field evaluation](benchmarks/field-validation.md) uses public
+The [field evaluation](benchmarks/field-validation.md) and
+[additional recording tests](benchmarks/field-audit.md) use public
 [Eclipse Soundscapes](https://zenodo.org/communities/eclipsesoundscapes)
-recordings by Henry Winter, MaryKay Severino and the participating data
-collectors, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+recordings by Henry Winter, MaryKay Severino, the participating data
+collectors and [ARISA Lab, L.L.C.](https://doi.org/10.5281/zenodo.14888772),
+under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The additional
+tests use local excerpts and, for some short clips, contiguous minutes
+joined in the original order.
 The study selections and search areas come from
 [AircraftWitness](https://github.com/nyu-kr/aircraftwitness). Its
 [flight-derived labels](https://github.com/nyu-kr/aircraftwitness/blob/main/NOTICE.md)

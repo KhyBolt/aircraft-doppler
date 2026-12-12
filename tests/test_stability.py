@@ -55,6 +55,20 @@ class StabilityTests(unittest.TestCase):
         self.assertFalse(audit["consistent"])
         self.assertTrue(any("Another flight pair" in message for message in reasons))
 
+    def test_nearby_substitute_cannot_explain_the_held_out_pitch(self):
+        from benchmarks.field_trials import render, trial
+
+        # The microphone heard exactly the missing-flight case. Only the
+        # catalogue changes, with another plane flying a similar course.
+        audio, partial, _ = render(950, "missing")
+        same, full, (_, _, labels) = render(950, "substitute")
+        np.testing.assert_array_equal(audio, same)
+        self.assertLess(set(partial), set(full))
+        self.assertNotIn(labels[1], {row[0] for row in full})
+        result = trial((950, "substitute"))
+        self.assertEqual(result["ridges"], 2)
+        self.assertEqual(result["status"], "abstained")
+
     def test_discontinuous_audio_rejected_when_the_best_local_fit_hides_a_cut(self):
         from benchmarks.field_trials import trial
 
@@ -64,6 +78,17 @@ class StabilityTests(unittest.TestCase):
         self.assertEqual(row["ridges"], 2)
         self.assertEqual(row["status"], "abstained")
         self.assertFalse(row["released"])
+        self.assertIsNone(row["distance_m"])
+
+    def test_a_refitted_speed_cannot_rescue_a_missing_flight(self):
+        from benchmarks.field_trials import trial
+
+        # An unrelated flight passes the relaxed pitch check after refitting
+        # sound speed. Its pitch at the reported position is inconsistent.
+        row = trial((678, "missing"))
+        self.assertEqual(row["ridges"], 2)
+        self.assertEqual(row["status"], "abstained")
+        self.assertFalse(row["false_release"])
         self.assertIsNone(row["distance_m"])
 
     def test_duplicate_paths_between_survey_points_cannot_identify_a_pair(self):
@@ -82,6 +107,8 @@ class StabilityTests(unittest.TestCase):
         audit, reasons = check_stability(profile, indices, win, table, held, lattice, 2000)
         self.assertEqual(reasons, [])
         self.assertTrue(audit["consistent"])
+        self.assertEqual(len(audit["pitch_residuals"]), 2)
+        self.assertEqual(len(audit["sound_speed_pitch_residuals"]), 2)
 
     def test_a_cut_cannot_be_corrected_by_reporting_a_different_location(self):
         profile, held, lattice, table = scene((-8., 8.))

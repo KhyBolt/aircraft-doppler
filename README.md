@@ -2,7 +2,7 @@
 
 Where was a recording made? If the microphone stayed in one spot and caught two aircraft flying past, the change in pitch can help narrow it down. Give the tool a rough area and start time. It finds the flyovers in the audio and downloads nearby flight history automatically.
 
-**This is an experiment.** A pair of audible planes often gives too little evidence for a location. The [field tests](benchmarks/field-validation.md) count missed recordings and wrong answers alongside distances for accepted estimates.
+**This is an experiment.** In a [test on 20 new outdoor recordings](benchmarks/field-audit.md), the solver returned three locations with default settings and four with weather. Those four were 39–219 m from the published points. All six recordings near airports went unanswered. A missing flight can still lead to a wrong answer.
 
 ## Install
 
@@ -16,7 +16,7 @@ This installs the solver and an FFmpeg fallback for common audio and video forma
 
 ## Analyze a recording
 
-Choose a recording you have permission to analyze. Keep the original speed and timing. Separated flyovers with a steady engine tone are easiest to use. Near an airport, overlapping traffic, turns and engine power changes can make the same sound fit several locations.
+Choose a recording you have permission to analyze. Keep the original speed and timing. Look for two separate flyovers with steady engine tones. Keep a minute of audio on either side of each pass if you can. Near an airport, overlapping traffic, turns and engine power changes can make the same sound fit several locations.
 
 ```sh
 python -m aircraft_doppler locate --audio recording.mp4 --start-utc 2026-06-01T14:00:00Z --area-center 40.00 -105.25 1600 --save-tracks --output runs/local
@@ -26,7 +26,7 @@ python -m aircraft_doppler locate --audio recording.mp4 --start-utc 2026-06-01T1
 2. Replace the three area values with the center latitude, longitude and estimated recorder height in metres above the WGS84 ellipsoid. The default square is 10 km wide. Use `--area-width-km 20` if needed. Larger searches can take longer than the default two minutes. `--max-seconds 540` allows up to nine minutes of search time.
 3. Open `result-map.html` in the new output folder. Use a fresh folder for each run.
 
-**Two files from the same spot?** Supply the earlier one first. Add `--second-audio later.wav --second-start-utc 2026-06-01T14:12:30Z` or give the time between file starts with `--second-audio later.wav --clip-gap-s 750`. The clips must be disjoint and share the same clock error.
+**Two files from the same spot?** Supply the earlier one first. Add `--second-audio later.wav --second-start-utc 2026-06-01T14:12:30Z` or give the time between file starts with `--second-audio later.wav --clip-gap-s 750`. The clips must be disjoint and share the same clock error. Keep fractions of a second if you have them. A five-second mistake in the gap moved test estimates by 144–536 m.
 
 **Stereo recording?** The solver listens to the left channel first. If it needs another usable pass, it checks the right channel too. It can use one flight from each channel. Add `--channel 0` or `--channel 1` to use just one side.
 
@@ -82,7 +82,7 @@ python -m aircraft_doppler locate --audio runs/livermore-input/N9393T_R02_2026-0
 
 Run the bundled example with `python demo_replay.py --output runs/demo` (choose an empty directory). Run the offline test suite with `python -m unittest discover -s tests`; set `LIVERMORE_AUDIO_DIR` to the two original WAVs to include the study-audio check.
 
-[Recording tests and reproducible waveform trials](benchmarks/field-validation.md)
+[New recordings and deliberately misleading flights](benchmarks/field-audit.md) · [Earlier field and waveform tests](benchmarks/field-validation.md)
 
 [Bundled test replay](demo_replay.py) · [Generated inputs](example/) · [Saved result](evidence/summary.json) · [Control scorecard](evidence/scorecard.csv)
 

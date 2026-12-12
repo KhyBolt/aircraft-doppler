@@ -1,0 +1,87 @@
+# How often does a real recording give a location?
+
+We chose 20 new half-hour recordings with two or more aircraft passing nearby. **Four gave a location with weather, three without it.** The other recordings gave no answer. A result can still be wrong if a similar plane takes the place of a missing flight.
+
+## New outdoor stations
+
+| Search | Two or more pitch traces | Estimated locations | Error at each returned location | Timeouts |
+| --- | ---: | ---: | --- | ---: |
+| [Original](https://github.com/KhyBolt/aircraft-doppler/tree/b3be97b) | 7/20 | 0/20 | — | 3 |
+| Updated, default | 10/20 | 3/20 | 113, 154, 210 m | 0 |
+| Updated, with weather | 10/20 | 4/20 | 39, 63, 116, 219 m | 0 |
+
+All returned estimates came from the 14 stations farther than 10 km from a medium or large airport. The other six stations produced two traces twice and no positions. The distance to the nearest [OurAirports](https://ourairports.com/data/) airport reference point is a rough measure of traffic. The small sample cannot establish an airport success rate.
+
+We swapped recordings between stations, then ran a separate test shifting each search two hours later. Both weather settings gave zero locations in 40 mismatches each. No search timed out. We scored only the returned recorder positions. The individual aircraft identities and true clock offsets were unknown.
+
+<details>
+<summary>How we selected and scored the recordings</summary>
+
+We used public [Eclipse Soundscapes recordings](https://zenodo.org/communities/eclipsesoundscapes) with published reference positions and the April 7–9, 2024 labels from [AircraftWitness](https://github.com/nyu-kr/aircraftwitness/releases/tag/v2-20261105T1126). We checked the label files against their release hashes. Sites from the [earlier tests](field-validation.md) were excluded. We chose recordings from flight reports before checking the audio. This favours nearby aircraft, which may still be inaudible.
+
+For each site we took the first eligible recording by ID and its first 1,800 seconds. Eligibility required two distinct airborne aircraft at least 100 seconds apart. Closest approaches had to fall between 55 and 1,700 seconds, within 3.5 km in three dimensions. Both tracks needed geometric heights over 350 m above the site, ground speed of at least 40 m/s, at least six reports and no gap over 20 seconds.
+
+We shuffled 38 stations using pandas seed 990811. The first 18 were available for development and the final 20 were held out. Among the 18 development stations the original found two traces in six, timed out once and gave no locations. The update found two traces in nine and returned one position, 75 m away with weather. No default estimate or timeout occurred in this group.
+
+Each run used a 10 km square with the center shifted independently by up to 4 km per axis (NumPy seed 91017), the estimated ellipsoid height at that center rounded to 10 m, and ±80 seconds around the device timestamp. We scored horizontal distance to the published position after inference. We used a 120-second search budget, one worker for the original and four for the update. Regional reports were saved locally and the older format omitted motion columns. Timeouts depend on the machine.
+
+The [first field update](https://github.com/KhyBolt/aircraft-doppler/tree/5058c89) and [v3](https://github.com/KhyBolt/aircraft-doppler/tree/38f0619) returned the same held-out locations. The extra v4 checks can only withhold a previously accepted point. We reran the successful inputs and verified the same positions and flight choices. These repeated runs are regression checks on the same recordings.
+
+</details>
+
+## How much audio should I keep?
+
+Keep the approach and departure. In a separate group of 30 stations we compared two short clips from each recorder with longer versions containing one extra minute on either side.
+
+| Length of each clip | Pairs with two traces | Locations, default | Locations, with weather |
+| --- | ---: | ---: | ---: |
+| 55–60 seconds | 2/30 | 0/30 | 0/30 |
+| Three continuous minutes | 22/28 | 1/28 (107 m) | 1/28 (124 m) |
+
+Two sites lacked continuous adjacent minutes. Four of six airport-adjacent pairs in the longer test yielded two traces, but the only location was farther from an airport. Shifting the second file's start by 31 seconds gave zero estimates in 58 tests per setting.
+
+We chose one pair per site from the same April labels, using two distinct propeller aircraft with different headings. The two clip starts were 110–3,600 seconds apart. We required at least ten seconds on each side of the expected closest approach, a slant range up to 3.5 km, speed of 40–140 m/s and height over 250 m. We favoured the smallest maximum range before listening. The wider test joined only clips with matching formats and exact chronological continuity. All timings were left intact.
+
+## How accurate do the timestamps need to be?
+
+The solver can correct **one shared offset**. A gap error moves only the second flight and can make the two tracks fit somewhere else.
+
+We expanded the [Livermore phone comparison](field-validation.md) from 17 pairs to all 53 eligible combinations at the same position on the same UTC day with no overlap and at most one hour between starts. These reuse recordings from two sites.
+
+| Phone test | Default | With weather |
+| --- | ---: | ---: |
+| Original 17 pairs | 3 locations | 5 locations |
+| All 53 pairs, including the 17 | 8 locations (8–306 m) | 14 locations (39–365 m) |
+| Second start moved by 5 seconds | 5 locations (143–503 m) | 6 locations (103–526 m) |
+| Second start moved by 31 seconds, v3 | 1 location (544 m) | 0 locations |
+| Second start moved by 31 seconds, v4 | 0 locations | 0 locations |
+| One flight removed, 72 tests | 0 locations | 0 locations |
+
+For the ten comparisons returning a point with both the original and five-second-shifted timing, the estimates moved **144–536 m**. Keep any original fractional timestamps.
+
+In every unaltered pair with a location, each selected path had a regional report within 100 m of the corresponding study track at that time. Proximity alone cannot verify identity. We found distinct matching paths for both flights in 36 pairs and removed each in turn, including other segments of the matched aircraft. The 31-second error exposed a failure after v3 was frozen. We replayed every v3 estimate after fixing it.
+
+[Recording credits and data sources](../RIGHTS.md) · [Earlier tests and study protocols](field-validation.md)
+
+## What if the right aircraft is missing?
+
+The first [1,200 newly generated trials](../evidence/field-reserved-v3.csv) exposed an error in v3. Of 600 ordinary positive recordings, v3 found two traces in all 600, returned 314 locations with the correct flights, and got 302 within 150 m. It also returned one location on the 600 controls. The point was only 31 m away, **but one of the aircraft was wrong**. That still counts as a failure.
+
+V4 checks pitch at the exact point, time and source frequencies it proposes to report. Previously, in still air, a second fit that could change the speed of sound and move the point supplied one of the checks. The new search requires both fits to pass. It also compares each flight against a simple straight path inferred from audio alone. If that path explains both the fitted and withheld samples substantially better, the solver withholds the point. Neither check can invent a new location.
+
+We then removed one real trajectory from each simulated catalogue and added a different plane on a similar course. Each replacement started 400–1,800 m away at the middle report, with up to six seconds of timing difference, up to 180 m of altitude change and random velocity changes. We kept the original audio.
+
+| Wrong answers on similar flights | [v3](https://github.com/KhyBolt/aircraft-doppler/tree/38f0619) | v4 |
+| --- | ---: | ---: |
+| Development, seeds 800–999 | [13/200](../evidence/substitute-dev-v3.csv) | [3/200](../evidence/substitute-dev-v4.csv) |
+| New scenes after fixing the checks, seeds 1200–1399 | [12/200](../evidence/substitute-test-v3.csv) | [3/200](../evidence/substitute-test-v4.csv) |
+
+The three remaining errors on the new scenes were 438 m, 552 m and 1,031 m. This test deliberately supplies almost-plausible replacements. It measures a failure mode. The frequency of such cases in ordinary recordings is unknown.
+
+Run the new scenes from the repository root with a clean output path.
+
+```sh
+python -m benchmarks.field_trials --substitute --seeds 1200 1400 --jobs 4 --output runs/substitutions.csv
+```
+
+For the v3 comparison, use the same generator with the solver package from `38f0619`. The [earlier waveform tests](field-validation.md) describe the simulator and success criteria.

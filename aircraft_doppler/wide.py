@@ -10,6 +10,7 @@ import pandas as pd
 from .artifacts import file_sha256 as _sha256
 from .audio import audio_channels, make_spectrogram, read_audio
 from .benchmark import STFT_SETTINGS, XYZ, _write_json
+from .corroboration import ALTERNATIVE_LOSS_RATIO, PITCH_FLOOR_HZ
 from .detection import (InsufficientEvidence, can_verify, detect_field_events,
                         detect_two_events_among_distractors, select_disjoint)
 from .harmonics import HARMONIC_BAND_HZ, SINGLE_BAND_HZ, WINDOWS_S
@@ -20,7 +21,7 @@ from .matching import (
     STAGES, TRACE_RMSE_LIMIT_HZ, BudgetExceeded, Profile, _deadline_check, _score_batch,
 )
 from .search import _time_offsets
-from .stability import (SPLIT_CLOCK_STARTS, SPLIT_LOSS_RATIO, STARTS_PER_ASSIGNMENT,
+from .stability import (SPLIT_CLOCK_STARTS, STARTS_PER_ASSIGNMENT,
                         check_stability, fit_pair, survey_modes)
 
 PROFILE = "synthetic-wide-v2"
@@ -231,7 +232,7 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
               "inputs_sha256":{k:_sha256(v) for k,v in paths.items()}}
     field = field_detection or second_audio_path is not None
     if field:
-        report.update(profile="field-wide-v3", settings={
+        report.update(profile="field-wide-v4", settings={
             **{k: v for k, v in settings.items() if not k.startswith("clock_local_")},
             "clock_global_step_s": LOCAL_STEP_S,
             "clock_global_offsets": round(2 * clock_half_s / LOCAL_STEP_S) + 1,
@@ -239,7 +240,7 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
                                    "continuous_starts_per_assignment": STARTS_PER_ASSIGNMENT,
                                    "survey_margin_hz2": STAGES[0][3], "refine_margin_hz2": STAGES[-1][3]}],
             "split_clock_starts": SPLIT_CLOCK_STARTS,
-            "split_loss_ratio": SPLIT_LOSS_RATIO,
+            "split_loss_ratio": ALTERNATIVE_LOSS_RATIO,
             "stft": FIELD_STFT,
             "single_tone_band_hz": SINGLE_BAND_HZ,
             "harmonic_base_band_hz": HARMONIC_BAND_HZ,
@@ -314,6 +315,7 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
                 short_pass_split={"below_s": 48., "center_quantiles": [1/6, .5, 5/6],
                                   "block_s": 4., "guard_s": 1., "min_center_spacing_s": 8.},
                 max_audio_only_rmse_ratio=MAX_SHAPE_RMSE_RATIO,
+                audio_only_loss_ratio=ALTERNATIVE_LOSS_RATIO, minimum_pitch_error_floor_hz=PITCH_FLOOR_HZ,
                 heldout_rmse_limit_hz=TRACE_RMSE_LIMIT_HZ, block_median_error_limit_hz=TRACE_RMSE_LIMIT_HZ)
         if any(first.window_s[1] >= second.window_s[0] for first, second in zip(events, events[1:])):
             report["abstention_reasons"] = ["Detected events overlap and are not independent evidence"]
