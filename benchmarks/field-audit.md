@@ -71,6 +71,34 @@ In every unaltered pair with a location, each selected path had a regional repor
 
 [Recording credits and data sources](../RIGHTS.md) · [Earlier tests and study protocols](field-validation.md)
 
+## Which phone recordings give a point?
+
+Two clear traces still need two matching flight paths. With v7, the detector found both traces in 45 of the 53 phone pairs. Each reported location used paths consistent with the study tracks. These are different combinations of recordings from just two sites.
+
+| Same 53 pairs | Locations | Within 150 m | Median error when answered | Largest error |
+| --- | ---: | ---: | ---: | ---: |
+| [v6](https://github.com/KhyBolt/aircraft-doppler/tree/7a4e9ff), default | 8 | 5 | 105 m | 306 m |
+| v7, default | 13 | 8 | 110 m | 306 m |
+| v6, with weather | 14 | 11 | 85 m | 365 m |
+| v7, with weather | 19 | 14 | 101 m | 365 m |
+
+V7 withheld every location when one flight was missing (72 tests per setting) or the second start was moved by 31 seconds (53 per setting). It still returned six locations with a five-second error in still air and five with weather. The largest misses were 503 m and 316 m respectively.
+
+### What survives compression?
+
+We converted the same WAVs using FFmpeg. Each column counts locations in 53 pairs. The last row adds unrelated outdoor audio at the same root mean square level as each original clip. None of the conversions introduced a measurable start lag at 0.5 ms resolution.
+
+| Audio | v5 | v7 | v5 with weather | v7 with weather |
+| --- | ---: | ---: | ---: | ---: |
+| AAC, 64 kbit/s | 13 | 17 | 13 | 18 |
+| MP3, 64 kbit/s | 9 | 14 | 11 | 22 |
+| Opus, 32 kbit/s | 10 | 14 | 13 | 21 |
+| WAV with added noise | 10 | 14 | 9 | 18 |
+
+The largest error with correct timing was 564 m. The selected paths remained consistent with the study tracks. Small changes in the sound can change which passes the detector picks and whether the timing checks pass. Keep the originals.
+
+We moved the start of the second clip by 31 seconds in each of the four audio tests with weather. V5 gave one location in 212 trials, a miss of 1,605 m on a WAV with added noise. V6 repeated that error. V7 withheld all 212 locations.
+
 ## What if the right aircraft is missing?
 
 The first [1,200 newly generated trials](../evidence/field-reserved-v3.csv) exposed an error in v3. Of 600 ordinary positive recordings, v3 found two traces in all 600, returned 314 locations with the correct flights, and got 302 within 150 m. It also returned one location on the 600 controls. The point was only 31 m away, **but one of the aircraft was wrong**. That still counts as a failure.

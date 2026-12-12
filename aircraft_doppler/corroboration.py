@@ -112,8 +112,11 @@ def check_locked_hypothesis(winner, tracks, train, held, sound_speed, bin_spacin
     clock = float(winner.clock_offset_s)
     reports = []
     reasons = []
-    for i,(track_id,training,blocks) in enumerate(zip(pair,train,held,strict=True),1):
+    limits = np.broadcast_to(max_rmse_hz, len(pair))
+    for i, (track_id, training, blocks, pitch_limit) in enumerate(zip(pair, train, held, limits, strict=True), 1):
         details = {"event":i,"fitted_observations":len(training),"blocks":[]}
+        if pitch_limit is not None:
+            details["pitch_error_limit_hz"] = float(pitch_limit)
         reports.append(details)
         if len(training) < MIN_TRAIN_OBSERVATIONS or len(blocks) < MIN_HELDOUT_BLOCKS:
             reasons.append(f"Event {i} lacks enough guarded corroboration blocks")
@@ -156,20 +159,20 @@ def check_locked_hypothesis(winner, tracks, train, held, sound_speed, bin_spacin
                 noise = scale if scale is not None else local_jitter_hz(block, bin_spacing)
                 residual = float(np.median(abs(delta)))
                 passes = residual/noise <= MAX_NOISE_MULTIPLIER
-                if max_rmse_hz is not None:
-                    passes &= residual <= max_rmse_hz
+                if pitch_limit is not None:
+                    passes &= residual <= pitch_limit
                 row.update({"median_absolute_error_hz":residual,"local_jitter_floor_hz":noise,
                             "signed_median_error_hz":float(np.median(delta)),
                             "error_to_jitter":residual/noise,"passes":bool(passes)})
             details["blocks"].append(row)
         fraction = sum(row["passes"] for row in details["blocks"])/len(blocks)
         details["passing_fraction"] = fraction
-        if max_rmse_hz is not None:
+        if pitch_limit is not None:
             if not all(row["covered"] for row in details["blocks"]):
                 reasons.append(f"Event {i} lacks track coverage for all withheld blocks")
             elif errors:
                 details["heldout_rmse_hz"] = float(np.sqrt(np.mean(np.square(errors))))
-                if details["heldout_rmse_hz"] > max_rmse_hz:
+                if details["heldout_rmse_hz"] > pitch_limit:
                     reasons.append(f"Event {i} exceeds the absolute RMSE limit on withheld audio")
                 if window_s is not None and _free_path_better(details, reference, blocks, sound_speed):
                     reasons.append(f"Event {i} fits a free path better on both fitted and withheld audio")

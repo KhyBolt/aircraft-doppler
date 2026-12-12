@@ -240,6 +240,80 @@ def fit_pair(profile, indices, winner, edge):
     return refined
 
 
+def _competing_clocks(pair, identity, same_audio, edge):
+    """Try one free-clock fit per retained rival, starting from its best common-clock fit.
+
+    Even a poor shared-clock score is eligible. A cut can make the real
+    flight look far worse on that score than an unrelated nearby track.
+    """
+    indices = tuple(i for i, _ in pair.keys)
+    candidates = same_audio.drop_duplicates("flight_pair")
+    best = None
+    converged = 0
+    for row in candidates.itertuples():
+        if row.flight_pair == identity:
+            continue
+        rival = _Pair(pair.profile, indices, row.flight_pair)
+        seed = np.array([row.x_m, row.y_m, row.clock_offset_s, row.clock_offset_s])
+        fit = rival.solve(seed, edge, "separate_clocks")
+        if fit is None:
+            continue
+        converged += 1
+        if best is None or fit.cost < best[1].cost:
+            best = rival, fit
+    return best, converged
+
+
+def _check_clocks(pair, identity, same_audio, held, positions, edge, fixed, original_held, audit, reasons):
+    # A split clock adds a free parameter. For small training gains, also
+    # require a measurable gain on the reserved sound. Use one pitch-floor
+    # error over the independent blocks, giving the two passes equal weight.
+    margin = PITCH_FLOOR_HZ**2 / (2 * min(map(len, held)))
+
+    def conflict(fit, loss):
+        ratio = ALTERNATIVE_LOSS_RATIO
+        return ((fit.cost < fixed.cost and loss + margin < original_held)
+                or (fit.cost < ratio*fixed.cost and loss*ratio <= original_held))
+
+    fits = [pair.solve(seed, edge, "separate_clocks") for seed in pair.split_seeds(positions)]
+    converged = [fit for fit in fits if fit is not None]
+    if not converged or fits[0] is None:
+        reasons.append("The separate clock check did not converge")
+        return
+    # Choose one alternative location and one alternative flight assignment
+    # from training data only. They can veto a fix, never replace it.
+    distant = [fit for fit in converged if np.linalg.norm(fit.xy-fixed.xy) > MAX_SPAN_M]
+    best = min(converged, key=lambda fit: fit.cost)
+    split = min(distant, key=lambda fit: fit.cost, default=best)
+    separate_held = pair.held_loss(split, held)
+    audit["separate_clocks"] = {
+        "starts": len(fits), "converged": len(converged), "distant": len(distant),
+        "best_training_fit": split is best,
+        "difference_s": float(abs(split.clocks[0]-split.clocks[1])),
+        "position_shift_m": float(np.linalg.norm(split.xy-fixed.xy)),
+        "training_mse_hz2": split.cost, "heldout_mse_hz2": separate_held,
+        "shared_clock_heldout_mse_hz2": original_held, "heldout_margin_hz2": margin,
+    }
+    # Equal flexibility matters. A distant fit adds no evidence of a
+    # different place if a nearby split does better on both sample sets.
+    locally_explained = split is not best and pair.held_loss(best, held) <= separate_held
+    audit["separate_clocks"]["local_split_preferred"] = bool(locally_explained)
+    if distant and not locally_explained and conflict(split, separate_held):
+        reasons.append("Separate clocks also explain the audio at a distant position. Check for cuts or timing errors")
+        return
+
+    other, count = _competing_clocks(pair, identity, same_audio, edge)
+    if other is not None:
+        rival, fit = other
+        loss = rival.held_loss(fit, held)
+        audit["other_flights_separate_clocks"] = {
+            "converged": count, "training_mse_hz2": fit.cost, "heldout_mse_hz2": loss,
+            "difference_s": float(abs(fit.clocks[0]-fit.clocks[1])),
+        }
+        if conflict(fit, loss):
+            reasons.append("Other flights fit with a different time between passes. Check for cuts or timing errors")
+
+
 def check_stability(profile, indices, winner, same_audio, held, positions, edge, modes=()):
     """Test whether a stronger, contradictory explanation exists for these very passes."""
     pair = _Pair(profile, indices, winner.flight_pair)
@@ -278,32 +352,7 @@ def check_stability(profile, indices, winner, same_audio, held, positions, edge,
     # A cut or incorrect interval can masquerade as an observer displacement.
     # Fit the two clocks on training frames, then predict the untouched frames.
     original_held = pair.held_loss(fixed, held)
-    fits = [pair.solve(seed, edge, "separate_clocks") for seed in pair.split_seeds(positions)]
-    converged = [fit for fit in fits if fit is not None]
-    if not converged or fits[0] is None:
-        reasons.append("The separate clock check did not converge")
-    else:
-        # Choose a single challenger on training data. If independent
-        # clocks prefer a different place, a tie on reserved audio cannot
-        # resolve the timing ambiguity. If the best split fit stays local,
-        # a distant runner-up needs a clear win on the reserved frames.
-        distant = [fit for fit in converged if np.linalg.norm(fit.xy-fixed.xy) > MAX_SPAN_M]
-        best = min(converged, key=lambda fit: fit.cost)
-        split = min(distant, key=lambda fit: fit.cost, default=best)
-        shift = float(np.linalg.norm(split.xy-fixed.xy))
-        separate_held = pair.held_loss(split, held)
-        strongest = split.cost <= best.cost
-        held_limit = original_held / ALTERNATIVE_LOSS_RATIO if strongest else original_held * ALTERNATIVE_LOSS_RATIO
-        audit["separate_clocks"] = {
-            "starts": len(fits), "converged": len(converged), "distant": len(distant),
-            "best_training_fit": bool(strongest), "heldout_limit_hz2": held_limit,
-            "difference_s": float(abs(split.clocks[0]-split.clocks[1])), "position_shift_m": shift,
-            "training_mse_hz2": split.cost, "heldout_mse_hz2": separate_held,
-            "shared_clock_heldout_mse_hz2": original_held,
-        }
-        if (distant and split.cost < ALTERNATIVE_LOSS_RATIO*fixed.cost
-                and separate_held <= held_limit):
-            reasons.append("Separate clocks also explain the audio at a distant position. Check for cuts or timing errors")
+    _check_clocks(pair, winner.flight_pair, same_audio, held, positions, edge, fixed, original_held, audit, reasons)
 
     # Do the same aircraft still win after accounting for a modest engine
     # trend or an error in the nominal still-air speed of sound?

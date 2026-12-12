@@ -117,6 +117,19 @@ class StabilityTests(unittest.TestCase):
                 self.assertEqual(row["status"], "abstained")
                 self.assertIsNone(row["distance_m"])
 
+    def test_timing_checks_cover_both_location_and_flight_changes(self):
+        from benchmarks.field_trials import timing_trial
+
+        # Five seconds moved the fit 1.52 km along the same paths.
+        # Two 20-second cuts moved the result more than a kilometre,
+        # one by changing the chosen flights and one by shifting the clock.
+        for seed, gap in [(3128, 5), (3016, 20), (3216, 20)]:
+            with self.subTest(seed=seed, gap=gap):
+                row = timing_trial((seed, gap))
+                self.assertEqual(row["ridges"], 2)
+                self.assertEqual(row["status"], "abstained")
+                self.assertFalse(row["false_release"])
+
     def test_timing_trial_moves_only_the_second_pass(self):
         from benchmarks.field_trials import RATE, render, timing_trial
 

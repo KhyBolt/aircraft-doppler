@@ -27,6 +27,10 @@ from .stability import (SPLIT_CLOCK_STARTS, STARTS_PER_ASSIGNMENT,
 PROFILE = "synthetic-wide-v2"
 EDGE_M = 5000
 SURVEY_M = 500
+# In a 100 Hz tone, the historical 0.85 Hz error budget corresponds
+# to 0.85% of the emitted frequency. Keep the same two-pass RMS budget
+# while requiring each flight to meet that fractional error bound.
+MAX_FRACTIONAL_ERROR = .0085
 FIELD_STFT = dict(window_s=1., hop_s=.25, fft_s=2., fmin=40, fmax=850)
 PROGRAM_SETTINGS = {"bounds_xy_m": [[-EDGE_M,EDGE_M],[-EDGE_M,EDGE_M]], "height_m": 0,
                     "survey_spacing_m": SURVEY_M, "clock_global_bounds_s": [-CLOCK_HALF_S,CLOCK_HALF_S],
@@ -40,6 +44,15 @@ PROGRAM_SETTINGS = {"bounds_xy_m": [[-EDGE_M,EDGE_M],[-EDGE_M,EDGE_M]], "height_
                     "sound_speed_mps": SOUND_MPS, "stft": STFT_SETTINGS, "detector_half_window_s": 32,
                     "fit_rmse_limit_hz": TRACE_RMSE_LIMIT_HZ, "near_best_loss_hz2": NEAR_BEST_MSE_HZ2,
                     "pair_gap_hz2": PAIR_MSE_GAP_HZ2, "maximum_support_span_m": MAX_SPAN_M}
+
+
+def _pass_limits(frequencies):
+    # No individual event can spend more than the budget for both.
+    return np.minimum(MAX_FRACTIONAL_ERROR*np.asarray(frequencies), np.sqrt(2.)*TRACE_RMSE_LIMIT_HZ)
+
+
+def _within_pair_limit(rmses):
+    return np.mean(np.square(rmses)) <= TRACE_RMSE_LIMIT_HZ**2
 
 
 def _points(rows):
@@ -232,7 +245,7 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
               "inputs_sha256":{k:_sha256(v) for k,v in paths.items()}}
     field = field_detection or second_audio_path is not None
     if field:
-        report.update(profile="field-wide-v6", settings={
+        report.update(profile="field-wide-v7", settings={
             **{k: v for k, v in settings.items() if not k.startswith("clock_local_")},
             "clock_global_step_s": LOCAL_STEP_S,
             "clock_global_offsets": round(2 * clock_half_s / LOCAL_STEP_S) + 1,
@@ -316,7 +329,7 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
                                   "block_s": 4., "guard_s": 1., "min_center_spacing_s": 8.},
                 max_audio_only_rmse_ratio=MAX_SHAPE_RMSE_RATIO,
                 audio_only_loss_ratio=ALTERNATIVE_LOSS_RATIO, minimum_pitch_error_floor_hz=PITCH_FLOOR_HZ,
-                heldout_rmse_limit_hz=TRACE_RMSE_LIMIT_HZ, block_median_error_limit_hz=TRACE_RMSE_LIMIT_HZ)
+                max_fractional_pitch_error=MAX_FRACTIONAL_ERROR, pair_rmse_limit_hz=TRACE_RMSE_LIMIT_HZ)
         if any(first.window_s[1] >= second.window_s[0] for first, second in zip(events, events[1:])):
             report["abstention_reasons"] = ["Detected events overlap and are not independent evidence"]
             return finish()
@@ -451,7 +464,14 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
         edge = bool(max(abs(win.x_m), abs(win.y_m)) >= edge_m-1.e-6)
     rmses = np.sqrt(win[["event_1_loss_hz2","event_2_loss_hz2"]].to_numpy(float))
     reasons = []
-    if max(rmses) > TRACE_RMSE_LIMIT_HZ:
+    limits = None
+    if field:
+        limits = _pass_limits([win.event_1_source_hz, win.event_2_source_hz])
+        if np.any(rmses > limits):
+            reasons.append("At least one flight exceeds its pitch error limit")
+        if not _within_pair_limit(rmses):
+            reasons.append("The two flights exceed the combined pitch error limit")
+    elif max(rmses) > TRACE_RMSE_LIMIT_HZ:
         reasons.append("At least one event exceeds the absolute ridge RMSE limit")
     if edge:
         reasons.append("Near-best sampled points touch the stated outer boundary")
@@ -472,8 +492,10 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
         report["corroboration"],outside = check_locked_hypothesis(
             win, tracks, [use_traces[i] for i in selected], [held_blocks[i] for i in selected], SOUND_MPS, hz_bin,
             atmosphere=atmosphere, window_s=FIELD_STFT["window_s"] if field else None,
-            max_rmse_hz=TRACE_RMSE_LIMIT_HZ if field else None)
+            max_rmse_hz=limits)
         reasons.extend(outside)
+        if field and not outside and not _within_pair_limit([a["heldout_rmse_hz"] for a in report["corroboration"]]):
+            reasons.append("The two flights exceed the combined pitch error limit on withheld audio")
         # Make track-identity ambiguity a release gate, not merely a missing tag.
         if pair_ambiguous:
             reasons.append("Near-tied track pairs do not identify the two sources")

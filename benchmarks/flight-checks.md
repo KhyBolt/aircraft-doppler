@@ -1,6 +1,6 @@
 # Can another flight explain the same sound?
 
-Two similar paths can give nearly identical changes in pitch. We found an especially hard case by removing a flight and inserting a different one on a similar course. **Both versions gave 7 wrong locations in 200 such trials.** Two of those locations missed by over a kilometre.
+Two similar paths can give nearly identical changes in pitch. We found an especially hard case by removing a flight and inserting a different one on a similar course. **Both v4 and v5 gave 7 wrong locations in 200 such trials.** Two of those locations missed by over a kilometre.
 
 ## Checking competing positions
 
@@ -51,6 +51,32 @@ Yes. We simulated 250 pairs of steady tones, then changed only when the second a
 
 The v6 check asks whether allowing a different clock for each sound fits better at a distant location. It selects the strongest distant challenger using the training audio. If that fit also leads overall, a near tie on reserved audio is enough to withhold the location. This caught the 1,930 m error above. On the usual trials it returned 524 locations, 522 hits and zero locations on 1,200 controls. It still missed the same 23 edits in the new timing test and the same seven lookalike replacements. Preserve the original start times of both clips.
 
+## What changes when we check timing across flights?
+
+V7 compares pitch errors as a fraction of the fitted engine tone. A 0.6 Hz error is a larger share of an 80 Hz tone than a 160 Hz tone. The limit is 0.85% per pass and 0.85 Hz across the pair, using root mean square errors on both fitted and reserved audio. The solver now checks for different start times under competing flight assignments too. It selects challengers on the fitting samples and withholds the answer if one also predicts the reserved sound well enough to dispute the location.
+
+On the timing test above, v7 returned 185 of the 250 unedited locations. All were within 89 m with the correct flights. It missed 11 five-second edits and two ten-second edits, including one error of 812 m. It withheld every estimate on the longer edits. On the usual set it returned 503 locations with 501 hits. On the changing-pitch set it returned eight locations, all hits. It gave no answers on 1,600 controls. Five of the 200 replacements still passed, including errors of 1,034 m and 1,206 m.
+
+An earlier development run on new geometries (seeds 5000–5749) exposed two wrong locations when a flight was missing, 826 m and 924 m away. A third wrong assignment among extra traffic missed by 625 m. Even choosing both correct flights could give a bad point. A small engine trend caused a 1,097 m error.
+
+## New comparison on 4,750 trials
+
+We froze the changes before scoring these recordings. We generated each group with different seeds. Conditions within a group reuse geometry, so these counts describe tests rather than independent recording sites. Each result file includes the trials without a location.
+
+| Test | [v6 results](../evidence/comparison-v6.csv) | [v7 results](../evidence/comparison-v7.csv) |
+| --- | ---: | ---: |
+| Usual conditions, hits / answers out of 1,200 | 526 / 529 | 499 / 502 |
+| Changing pitch and traffic, hits / answers out of 500 | 7 / 8 | 7 / 8 |
+| Controls across those two groups, answers out of 1,600 | 2 | 1 |
+| Lookalike replacements, answers out of 200 | 5 | 5 |
+| Unedited timing, hits / answers out of 250 | 220 / 220 | 210 / 210 |
+| Five-second edits, answers out of 250 | 15 | 17 |
+| Ten-second edits, answers out of 250 | 6 | 2 |
+| Twenty-second edits, answers out of 250 | 2 | 0 |
+| Forty-second edits, answers out of 250 | 0 | 0 |
+
+A hit requires the correct pair within 150 m. Any answer on a control, replacement or edit is a failure. Both versions missed by 1,065 m when the true flight was absent, 1,985 m with a small pitch trend and 1,222 m on a ten-second edit. V7 caught more edits overall, but missed two more five-second edits. Three of the ten-second and twenty-second edits that passed v6 used the wrong flights.
+
 ## Repeat the tests
 
 Use the matching solver revision. The upper seed is excluded. The two weather runs use generated JSON files and work offline.
@@ -65,3 +91,5 @@ python -m benchmarks.field_trials --timing --seeds 3000 3250 --jobs 4 --output r
 ```
 
 The timing command was added in v6. The v5 timing run used the same waveform generator with the same offsets.
+
+For the 4,750 trials use `--seeds 6000 6200` for the usual conditions, `--variable --seeds 6200 6300`, `--substitute --seeds 6300 6500` and `--timing --seeds 6500 6750`. Write each group to a separate CSV. The linked results combine them with a `test` column.

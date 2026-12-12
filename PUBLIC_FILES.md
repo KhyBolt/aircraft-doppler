@@ -51,6 +51,8 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - evidence/assignment-audit-v4.csv
 - evidence/assignment-audit-v5.csv
 - evidence/best_per_pair.csv
+- evidence/comparison-v6.csv
+- evidence/comparison-v7.csv
 - evidence/demo.png
 - evidence/detected_events.json
 - evidence/eclipse-505/registered-grid-500m.csv

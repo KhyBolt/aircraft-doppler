@@ -37,6 +37,34 @@ class GuardedCorroborationTests(unittest.TestCase):
         self.assertGreater(local_jitter_hz(block, 1., window_s=1.), .4)
         self.assertEqual(local_jitter_hz(block[:6], 1., window_s=1.), .125)
 
+    def test_each_flight_uses_its_training_pitch_on_reserved_audio(self):
+        from aircraft_doppler.wide import _pass_limits, _within_pair_limit
+
+        # The same error matters twice as much at 80 Hz as at 160 Hz.
+        t = np.arange(-60., 61., 2.)
+        xyz = np.column_stack((85*t, 1600.+0*t, 1100.+0*t))
+        tracks = [Track("low", t, xyz), Track("high", t, xyz)]
+        curve = forward_curve(tracks[0], (0., 0., 0.))
+        frames = np.arange(-35., 40., .25)
+        ratio = np.interp(frames, curve.arrival_s, curve.ratio)
+        pitches = [80., 160.]
+        train, held = zip(*(split_trace(np.column_stack((frames, f*ratio)), field=True)
+                            for f in pitches))
+        for blocks in held:
+            for block in blocks:
+                block[:, 1] += .75
+        win = pd.Series(dict(x_m=0., y_m=0., z_m=0., flight_pair="low|high", clock_offset_s=0.,
+                             event_1_source_hz=80., event_2_source_hz=160.))
+        limits = _pass_limits(pitches)
+        np.testing.assert_allclose(limits, [.68, np.sqrt(2.)*.85])
+        reports, reasons = check_locked_hypothesis(
+            win, tracks, train, held, 343., 1., window_s=1., max_rmse_hz=limits)
+        self.assertEqual([r["pitch_error_limit_hz"] for r in reports], list(limits))
+        self.assertTrue(any("Event 1 exceeds" in reason for reason in reasons))
+        self.assertFalse(any("Event 2 exceeds" in reason for reason in reasons))
+        self.assertTrue(_within_pair_limit([.5, 1.]))
+        self.assertFalse(_within_pair_limit([.9, .9]))
+
     def test_verification_noise_cannot_set_its_own_tolerance(self):
         t = np.arange(-60., 61., 2.)
         track = Track("a", t, np.column_stack((85*t, 1600.+0*t, 1100.+0*t)))
