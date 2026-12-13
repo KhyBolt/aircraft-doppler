@@ -1,8 +1,8 @@
 # Aircraft Doppler
 
-Estimate where a phone or camera was recording from the sound of two passing planes. Choose a local audio or video file, enter the approximate time and area, and the app downloads the relevant flight history. Your recording stays on your computer.
+Use the sound of two passing planes to estimate where an audio clip or video was recorded. Aircraft Doppler finds the flyovers, traces the change in engine pitch and matches both curves to public flight tracks. Your recording stays on your computer.
 
-[Hear the two Livermore flyovers](https://khybolt.github.io/doppler/) · [Check the field results](benchmarks/field-audit.md) · [Download a release](https://github.com/KhyBolt/aircraft-doppler/releases)
+[Listen to the flyovers and follow the planes on the map](https://khybolt.github.io/doppler/) · [Download a release](https://github.com/KhyBolt/aircraft-doppler/releases)
 
 ## Install
 
@@ -42,37 +42,24 @@ If your Python has no Tk support, use your distribution’s Tk package or the [c
 
 ## Try your own recording
 
-1. Choose a recording you have permission to analyze. Look for two distinct planes flying past a stationary recorder. Keep about a minute either side of each pass. You can also choose two clips from the same spot.
-2. Enter the time of the **first audio sample** in each file, including the time zone. Check any time suggested from the filename. Keep the original timing and playback speed.
-3. Paste an approximate latitude and longitude, for example `37.69, -121.82`. The default search covers a 10 km square and ±80 seconds. Leave height on `auto` for a noncommercial terrain lookup or enter the height in metres above the WGS84 ellipsoid.
-4. Choose **Analyze recording**. A local report opens in your browser. The desktop app saves separate runs in the **Aircraft Doppler** folder in your home directory. It also saves the flight tracks for [offline replay](#flight-data-and-privacy).
+1. **Choose one audio or video file** with two distinct flyovers recorded from the same spot. Use the original playback speed and leave about a minute of sound on either side of each pass. Only analyze recordings you have permission to use.
+2. **Enter when the recording started**, including the time zone. Check any time suggested by the filename. The app reads the duration and finds the flyovers itself. You don’t need an end time, timestamps for the planes or flight numbers.
+3. **Enter the approximate location** as latitude and longitude, for example `37.69, -121.82`. Leave height on `auto` for a noncommercial terrain lookup or enter the recorder’s height in metres above the WGS84 ellipsoid.
+4. **Choose Analyze recording.** The app downloads flight history for the area and time, looks for positions that match both pitch curves, then opens a local report in your browser. It saves each run and the flight tracks in the **Aircraft Doppler** folder in your home directory.
 
-The public archive needs a completed UTC day from 2023 onward. Check [which requests leave your computer](#flight-data-and-privacy) before using sensitive material.
+The default search covers a **10 km square** centred on your coordinates and **80 seconds either side** of the start time. You can [adjust both on the command line](#analyze-a-recording). The public flight archive covers completed UTC days from 2023 onward. See [flight data and privacy](#flight-data-and-privacy) for what each lookup sends.
 
-## How often does it work?
-
-The solver can decline to give a location. A single audible aircraft, missing flight reports, engine changes or a cut between passes can leave several plausible answers. Overlapping traffic near airports is especially difficult. Even a convincing fit can [match the wrong plane](benchmarks/flight-checks.md#what-happens-when-engine-pitch-changes).
-
-| Repeat test | Locations returned | Within 150 m | Median error for returned locations |
-| --- | ---: | ---: | ---: |
-| Phone pairs, default | 12 of 53 | 8 | 105 m |
-| Phone pairs, weather | 19 of 53 | 16 | 74 m |
-| Half-hour outdoor recordings, default | 3 of 20 | 1 | 154 m |
-| Half-hour outdoor recordings, weather | 4 of 20 | 3 | 90 m |
-
-The 53 pairs reuse recordings from just two sites. The [measurements](benchmarks/field-audit.md) use saved flight histories and horizontal distance from the published recorder positions. Treat an estimate as a lead. Check it independently.
+**Two separate clips?** Select the earlier file first and enter the start time of each clip. Use non-overlapping recordings from the same position and clock, with one flyover in each. Keep fractions of a second if you have them.
 
 ## Try two published phone recordings
+
+The [Livermore replay](https://khybolt.github.io/doppler/) uses two clips recorded on the same phone 41 minutes apart. This was the closest match in the phone tests, **8.3 m** from the reported position. Across the estimates returned at two sites using the default settings, the median error was **105 m**.
 
 ```sh
 python -m aircraft_doppler example --showcase --output runs/phone
 ```
 
-Open **`runs/phone/result/result-map.html`**. This downloads and verifies two [WAVs recorded by Praveen Pathak](https://doi.org/10.5281/zenodo.24075029), fetches the surrounding flight history and runs the normal search. It adds the study’s phone position to the finished map for comparison. The original WAVs and credits are in `runs/phone/audio`.
-
-Our estimate was **8.3 m** from the published position. We chose this pair because it was the closest of the 53 default runs. The reference position has no independent survey bound. The public data can change.
-
-**Keep the originals if you can.** With the same flight history and timestamps, [MP4 copies of this pair](benchmarks/field-audit.md#what-survives-compression) gave a 53 m error. The app found both flyovers in the MP3 copies but withheld the location.
+Open **`runs/phone/result/result-map.html`**. The example downloads and verifies two [WAVs recorded by Praveen Pathak](https://doi.org/10.5281/zenodo.24075029), fetches flight history and runs the same search as the app. It adds the study’s phone position to the map after the search for comparison. The original WAVs and credits are in `runs/phone/audio`.
 
 <details>
 <summary>Repeat the example offline</summary>
@@ -89,34 +76,35 @@ The original May 17 example is still available with `python -m aircraft_doppler 
 
 ## Analyze a recording
 
-For a script or a machine without a desktop, use the same solver from the command line.
+For a single file, replace the filename, start time, latitude, longitude and height in this command. Use a fresh output folder for each run.
 
 ```sh
 python -m aircraft_doppler locate --audio recording.mp4 --start-utc 2026-06-01T14:00:00Z --area-center 40.00 -105.25 1600 --save-tracks --output runs/local
 ```
 
-1. Replace the filename and the time of the **first audio sample**. Include the time zone. The default search goes 80 seconds either side. Use `--time-radius-s 120` for two minutes.
-2. Replace the three area values with the center latitude, longitude and estimated recorder height in metres above the WGS84 ellipsoid. If you don’t know the height, use `--area-center 40.00 -105.25 auto` with your own coordinates for a noncommercial [terrain lookup](#flight-data-and-privacy). The default square is 10 km wide. Use `--area-width-km 20` if needed. Larger searches can take longer than the default two minutes. `--max-seconds 540` allows up to nine minutes of search time.
-3. If you have a noncommercial use and are comfortable sharing an approximate location and dates with Open-Meteo, add `--weather auto`. Historical weather helped on [real phone recordings](benchmarks/field-audit.md) and [simulated windy passes](benchmarks/flight-checks.md#how-much-does-weather-matter).
-4. Open `result-map.html` in the new output folder. Use a fresh folder for each run.
-
-**Two files from the same spot?** The solver uses one pass from each. If one file already contains two flyovers, [try that file on its own](benchmarks/field-audit.md#can-two-useful-passes-be-in-the-same-short-clip). For a pair, supply the earlier file first. Add `--second-audio later.wav --second-start-utc 2026-06-01T14:12:30Z` or give the time between file starts with `--second-audio later.wav --clip-gap-s 750`. The clips must be disjoint and share the same clock error. Keep fractions of a second if you have them. A five-second mistake in the gap moved test estimates by 144–536 m.
-
-**Stereo recording?** The solver listens to the left channel first. If it needs another usable pass, it checks the right channel too. It can use one flight from each channel. Add `--channel 0` or `--channel 1` to use just one side.
+| Setting | How to change it |
+| --- | --- |
+| Search area | `--area-width-km 20` searches a square 20 km across. The width can be 1–30 km. |
+| Start time uncertainty | `--time-radius-s 120` searches two minutes before and after the supplied start. The range is 1–3,600 seconds each way. |
+| Search time | `--max-seconds 540` allows nine minutes for a wider search. The default is two minutes. |
+| Recorder height | Use `--area-center 40.00 -105.25 auto` with your coordinates for a noncommercial terrain lookup. |
+| Second clip | Add `--second-audio later.wav` and either `--second-start-utc 2026-06-01T14:12:30Z` or `--clip-gap-s 750` for the seconds between file starts. |
+| Stereo | The app starts with the left channel and checks the right if it needs another pass. Use `--channel 0` or `--channel 1` to select just one. |
+| Weather | Add `--weather auto` to include historical wind and temperature from Open-Meteo for noncommercial use. |
 
 ## Reading the result
 
-Open `runs/local/result-map.html`. A supported estimate is conditional on the flights in the archive, the supplied area and height, and the model of sound travel. An unverified fit is for diagnosis only. It can be kilometres off.
+Open `runs/local/result-map.html` to inspect the flight paths and the estimated position. The search checks that both flyovers agree on one location and one clock offset. The estimate depends on the available flight tracks, recorder height and sound travel model.
 
-The command exits with 0 when `inference.json` has `"status": "supported_under_model"` and an `estimated_lat_lon`. Otherwise it exits with 2. Check `abstention_reasons` for an incomplete search, missing history, conflicting flights or a poor match to the audio. The terminal shows a short summary. Use `--json` or redirect stdout for the full report.
+For scripts, exit code 0 means `inference.json` contains `"status": "supported_under_model"` and `estimated_lat_lon`. Exit code 2 means there’s no supported position. Check `abstention_reasons` for the details. Use `--json` or redirect stdout for the full report.
 
 ## Flight data and privacy
 
-The audio stays on your computer. When there is a pitch trace to check, the tool sends the padded region and UTC interval to [ClickHouse’s public adsb.lol index](https://github.com/ClickHouse/adsb.exposed#data-source). Use completed UTC days from 2023 onward and at most 30 hours including padding. For spans over an hour, the downloader skips long gaps between clips and keeps a few minutes around each. Some areas, dates and aircraft have no usable tracks. `--save-tracks` keeps the filtered flight segments in `tracks.csv` for reuse. The map starts offline. Turning on USGS tiles requests the displayed area in your browser.
+The audio stays on your computer. Once the app finds a pitch curve, it expands the search area and time window to allow for distant aircraft and sound travel. It sends that region and UTC interval to [ClickHouse’s public adsb.lol index](https://github.com/ClickHouse/adsb.exposed#data-source). Use completed UTC days from 2023 onward and at most 30 hours including padding. For spans over an hour, the downloader skips long gaps between clips and keeps a few minutes around each. `--save-tracks` keeps the filtered flight segments in `tracks.csv` for reuse. The map starts offline. Turning on USGS tiles requests the displayed area in your browser.
 
-For noncommercial use, `--weather auto` adds historical wind and temperature from [Open-Meteo](https://open-meteo.com/en/docs/historical-forecast-api) and saves `weather.json`. This shares the center rounded to two decimal places and UTC dates with that service. Otherwise the model uses still air at 343 m/s. Weather can help or hurt. If the connection times out or drops, the tool retries once within the time limit. If the requested profile is still unavailable, the estimate stops.
+For noncommercial use, `--weather auto` adds historical wind and temperature from [Open-Meteo](https://open-meteo.com/en/docs/historical-forecast-api) and saves `weather.json`. This shares the center rounded to two decimal places and UTC dates with that service. Otherwise the model uses still air at 343 m/s. If the connection times out or drops, the tool retries once within the time limit. If the requested profile is still unavailable, the estimate stops.
 
-The optional `auto` height sends five approximate points rounded to two decimals to [Open-Meteo](https://open-meteo.com/en/docs/elevation-api). It takes the median terrain height and converts it to the WGS84 ellipsoid. This uses one height for the whole square. Prefer a known recorder height on hills or above ground level. The [height tests](benchmarks/field-audit.md#what-if-i-dont-know-the-height) show how much the approximation can miss by.
+The optional `auto` height sends five approximate points rounded to two decimals to [Open-Meteo](https://open-meteo.com/en/docs/elevation-api). It takes the median terrain height and converts it to the WGS84 ellipsoid. This uses one height for the whole square. Prefer a known recorder height on hills or above ground level. See the [height tests](benchmarks/field-audit.md#what-if-i-dont-know-the-height) for a comparison.
 
 To repeat a run **offline**, replace `--save-tracks` with `--tracks runs/local/tracks.csv`, use a new output folder and, if applicable, replace `--weather auto` with `--weather runs/local/weather.json`. If you used automatic height, replace `auto` with the number in `terrain.height_ellipsoid_m` in `inference.json`. Use the same area and time window. Keep the output folder private if it contains sensitive locations, times or nearby tracks.
 
