@@ -102,6 +102,7 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - tests/test_elevation.py
 - tests/test_example.py
 - tests/test_field_audio.py
+- tests/test_field_trials.py
 - tests/test_intake.py
 - tests/test_livermore_replay.py
 - tests/test_physics.py

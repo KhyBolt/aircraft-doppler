@@ -65,7 +65,7 @@ python -m aircraft_doppler locate --audio recording.mp4 --start-utc 2026-06-01T1
 3. If you have a noncommercial use and are comfortable sharing an approximate location and dates with Open-Meteo, add `--weather auto`. Historical weather helped on [real phone recordings](benchmarks/field-audit.md) and [simulated windy passes](benchmarks/flight-checks.md#how-much-does-weather-matter).
 4. Open `result-map.html` in the new output folder. Use a fresh folder for each run.
 
-**Two files from the same spot?** Supply the earlier one first. Add `--second-audio later.wav --second-start-utc 2026-06-01T14:12:30Z` or give the time between file starts with `--second-audio later.wav --clip-gap-s 750`. The clips must be disjoint and share the same clock error. Keep fractions of a second if you have them. A five-second mistake in the gap moved test estimates by 144–536 m.
+**Two files from the same spot?** The solver uses one pass from each. If one file already contains two flyovers, [try that file on its own](benchmarks/field-audit.md#can-two-useful-passes-be-in-the-same-short-clip). For a pair, supply the earlier file first. Add `--second-audio later.wav --second-start-utc 2026-06-01T14:12:30Z` or give the time between file starts with `--second-audio later.wav --clip-gap-s 750`. The clips must be disjoint and share the same clock error. Keep fractions of a second if you have them. A five-second mistake in the gap moved test estimates by 144–536 m.
 
 **Stereo recording?** The solver listens to the left channel first. If it needs another usable pass, it checks the right channel too. It can use one flight from each channel. Add `--channel 0` or `--channel 1` to use just one side.
 

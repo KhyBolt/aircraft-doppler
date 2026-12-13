@@ -83,6 +83,20 @@ V6 and [v7](https://github.com/KhyBolt/aircraft-doppler/tree/985e913) both misse
 
 The check can only withhold a location. It also cost nine good answers in the usual tests and two in the changing-pitch tests. Only five of 500 changing-pitch trials returned locations in v8. Changing engine tones remain a major limitation.
 
+## How do unreliable flight reports affect the result?
+
+The ordinary simulation rounds positions. The `--reports` test also supplies speed, course and climb rate. It changes the measurements given to the solver while keeping the recording and hidden location fixed. This lets us measure the impact of mistakes in the flight history separately from changes in the audio.
+
+Each track has a reporting interval between three and nine seconds. The simulated archive adds independent horizontal and vertical noise (3 m per horizontal axis and 1 m vertically), rounds coordinates to five decimals and rounds heights to 25 feet. Report times have 0.05 s of noise capped at ±0.15 s. Velocity noise is 0.3 m/s on each horizontal axis and 0.45 m/s vertically. These are standard deviations. The archive rounds speeds to one knot, courses to 0.1 degrees and climb rates to 64 feet per minute. It omits motion data on a random 10% of reports.
+
+One audible flight turns in `turn`, `turnwind` and `turnlate`. Its turn rate stays between 0.008 and 0.023 radians per second. In `late` and `turnlate`, a random 12% of reports arrive a further 0.4–0.95 s late. These delays affect the reported timestamps only. The separate `clock` test changes the sound of the second pass by 31 seconds. The `missing` and `substitute` cases remove or replace one of the two flights.
+
+These settings are stress tests. Real receivers can have different errors, including errors shared across reports. Use `--reports` with `--timing`, `--weather`, `--variable` or `--substitute` to repeat those experiments with noisy flight data.
+
+```sh
+python -m benchmarks.field_trials --reports --seeds 7100 7200 --jobs 4 --output runs/reports.csv
+```
+
 ## Repeat the tests
 
 Use the matching solver revision. The upper seed is excluded. The two weather runs use generated JSON files and work offline.

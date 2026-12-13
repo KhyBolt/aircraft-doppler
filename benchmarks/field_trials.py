@@ -30,6 +30,9 @@ PASSES = ("tone", "overtone", "street", "wind", "drift", "traffic")
 CONTROLS = ("ambiguous", "missing", "clock", "single", "motor", "empty")
 VARIABLE_PASSES = ("ramp", "mild", "rampwind", "accelerate", "noisy")
 VARIABLE_CONTROLS = ("lost", "splice", "broken", "decoys")
+REPORT_PASSES = ("tone", "overtone", "turn", "wind", "turnwind", "traffic", "late", "turnlate")
+REPORT_CONTROLS = ("missing", "clock", "substitute")
+POSITIVE_CASES = set(PASSES + VARIABLE_PASSES + REPORT_PASSES)
 SEEDS = range(200, 220)
 
 
@@ -133,8 +136,52 @@ def _weather_profile(c, wind, error_seed=None):
             "hourly": hours, "hourly_units": units}
 
 
-def render(seed, scenario, *, weather_path=None, perturb=False, gap_s=None):
-    kind, slopes, gap = _source(seed, scenario)
+def _path(seconds, mid, base, velocity, acceleration, omega):
+    """Horizontal turn with independent climb, or the ordinary quadratic path."""
+    if omega == 0.:
+        return _route(seconds, mid, base, velocity, acceleration)
+    u = (seconds - mid)[:, None]
+    lateral = np.array([-velocity[1], velocity[0], 0.])
+    return (base + np.sin(omega*u)/omega * (velocity[0], velocity[1], 0.)
+            + (1-np.cos(omega*u))/omega * lateral + u * (0., 0., velocity[2]))
+
+
+def _add_reports(rows, label, stamps, points, rates, rng, late_rng):
+    """Simulate a receiver that reports position and velocity at different resolutions."""
+    # Perturb only the reported coordinates and times. All synthesized sound
+    # still comes from the unperturbed path and its continuous emission clock.
+    jitter = rng.normal(size=points.shape) * [3., 3., 1.]
+    coordinates = _geographic(points + jitter)
+    coordinates[:, :2] = np.round(coordinates[:, :2], 5)
+    coordinates[:, 2] = 7.62 * np.round(coordinates[:, 2]/7.62)
+    stamps = stamps + np.clip(rng.normal(0., .05, len(stamps)), -.15, .15)
+    if late_rng is not None:
+        # Some positions are logged after the fact. Keep the audio and
+        # every other measurement identical to the on-time experiment.
+        late = late_rng.random(len(stamps)) < .12
+        stamps += late * late_rng.uniform(.4, .95, len(stamps))
+    velocities = rates + rng.normal(size=rates.shape) * [.3, .3, .45]
+    east, north, vertical = velocities.T
+    speed = np.round(np.hypot(east, north)*3600/1852)
+    course = np.round(np.degrees(np.arctan2(east, north)), 1) % 360
+    climb = 64 * np.round(vertical * 60/(64*.3048))
+    motion = np.column_stack((speed, course, climb))
+    absent = rng.random(len(stamps)) < .1
+    for t, pos, v, missing in zip(stamps, coordinates, motion, absent, strict=True):
+        obs = (None, None, None) if missing else v
+        rows.append((label, EPOCH+t, *pos, *obs))
+
+
+def render(seed, scenario, *, weather_path=None, perturb=False, gap_s=None, reports=False):
+    turning = scenario in ("turn", "turnwind", "turnlate")
+    base_kind = {"turn": "tone", "turnwind": "wind", "late": "tone", "turnlate": "tone"}
+    kind, slopes, gap = _source(seed, base_kind.get(scenario, scenario))
+    extra = np.random.default_rng([seed, 73745])
+    late_rng = None
+    if scenario in ("late", "turnlate"):
+        if not reports:
+            raise ValueError("Late positions require motion reports")
+        late_rng = np.random.default_rng([seed, 461372])
     if gap_s is not None:
         gap = gap_s
     variable = scenario in VARIABLE_PASSES+VARIABLE_CONTROLS
@@ -172,13 +219,16 @@ def render(seed, scenario, *, weather_path=None, perturb=False, gap_s=None):
             velocity = speed*along+[0, 0, climb]
 
             label = f"F{next(labels):02d}"
+            omega = 0.
+            if turning and (j or i == seed % 2):
+                omega = extra.choice((-1., 1.)) * extra.uniform(.008, .023)
             if not j:
                 expected.append(label)
                 if kind not in ("empty", "motor") and not (i == 1 and kind == "single"):
                     active = abs(t-center) <= 61
                     heard = t[active]+clock+i*gap
                     emission = np.arange(mid-150, mid+120, .01)
-                    delta = _route(emission, mid, base, velocity, acceleration)-observer
+                    delta = _path(emission, mid, base, velocity, acceleration, omega)-observer
                     b = delta @ wind
                     den = c*c-wind @ wind
                     delay = (b+np.sqrt(b*b+den*np.sum(delta*delta, axis=1)))/den
@@ -188,16 +238,32 @@ def render(seed, scenario, *, weather_path=None, perturb=False, gap_s=None):
                     modulation = .65*np.sin(u/8.+seed) if scenario == "accelerate" else 0.
                     audio[active] += _pass_audio(kind, hz, u, slopes[i], harmonics, modulation)
             stamps = center+np.arange(-72., 73., rng.integers(3, 10))
-            points = _route(stamps, mid, base, velocity, acceleration)
+            points = _path(stamps, mid, base, velocity, acceleration, omega)
             if kind == "missing" and not j and i == 1:
                 continue
-            tracks.append((label, stamps, points))
+            rates = None
+            if reports:
+                plus = _path(stamps+.01, mid, base, velocity, acceleration, omega)
+                minus = _path(stamps-.01, mid, base, velocity, acceleration, omega)
+                rates = (plus-minus)/.02
+                if kind == "substitute" and i == 1 and not j:
+                    pos = np.column_stack((stamps, np.zeros((len(stamps), 3))))
+                    _substitute(seed, pos)
+                    offset = pos[:, [2, 1, 3]] * [111300., 111300., 1.]
+                    points = points+offset
+                    rates += (offset[-1]-offset[0])/(stamps[-1]-stamps[0])
+                    stamps = pos[:, 0]
+                    label = f"F{next(labels):02d}"
+            tracks.append((label, stamps, points, rates))
             if kind == "ambiguous" and not j:
-                tracks.append((f"F{next(labels):02d}", stamps, points+[650, 420, 0]))
+                tracks.append((f"F{next(labels):02d}", stamps, points+[650, 420, 0], rates))
     if kind in ("motor", "street", "traffic"):
         _road_noise(audio, t, rng, kind == "traffic")
     rows = []
-    for label, times, points in tracks:
+    for label, times, points, rates in tracks:
+        if reports:
+            _add_reports(rows, label, times, points, rates, extra, late_rng)
+            continue
         xyz = _geographic(points)
         if kind not in ("tone", "overtone", "ambiguous"):
             xyz[:, :2] = np.round(xyz[:, :2], 6)
@@ -214,23 +280,26 @@ def render(seed, scenario, *, weather_path=None, perturb=False, gap_s=None):
     return samples, rows, (observer, clock, expected)
 
 
-def trial(key, *, weather=None, gap_s=None):
+def trial(key, *, weather=None, gap_s=None, reports=False):
     seed, kind = key
     with TemporaryDirectory() as folder:
         root = Path(folder)
         profile = root/"weather.json" if weather else None
         samples, rows, truth = render(seed, kind, weather_path=profile,
-                                      perturb=weather == "perturbed", gap_s=gap_s)
+                                      perturb=weather == "perturbed", gap_s=gap_s, reports=reports)
         wav, flights = root/"audio.wav", root/"tracks.csv"
         wavfile.write(wav, RATE, samples)
         with flights.open("w", newline="", encoding="utf-8") as out:
             writer = csv.writer(out)
-            writer.writerow(("flight_id", "time_s", "latitude", "longitude", "altitude_ellipsoid_m"))
+            header = ("flight_id", "time_s", "latitude", "longitude", "altitude_ellipsoid_m")
+            if reports:
+                header += ("ground_speed_kt", "track_deg", "vertical_rate_fpm")
+            writer.writerow(header)
             writer.writerows(rows)
         result = locate_recording(wav, flights, START, (0., 0., 0.), root/"out",
                                   time_radius_s=20, area_width_km=3, weather=profile)
     observer, clock, expected = truth
-    positive = kind in PASSES+VARIABLE_PASSES and not gap_s
+    positive = kind in POSITIVE_CASES and not gap_s
     released = result["status"] == "supported_under_model"
     row = dict(seed=seed, kind=kind, ridges=result["ridges_detected"], status=result["status"],
                released=released, right_pair=None, distance_m=None, clock_error_s=None,
@@ -245,11 +314,11 @@ def trial(key, *, weather=None, gap_s=None):
     return row
 
 
-def timing_trial(key):
+def timing_trial(key, *, reports=False):
     """Keep everything but the second flyover's audio timing fixed per seed."""
     seed, magnitude = key
     gap_s = magnitude * int(np.random.default_rng(410591+seed).choice([-1, 1]))
-    return dict(gap_s=gap_s, **trial((seed, "tone"), gap_s=gap_s))
+    return dict(gap_s=gap_s, **trial((seed, "tone"), gap_s=gap_s, reports=reports))
 
 
 def wide_trial(scene):
@@ -294,9 +363,13 @@ def main():
                        help="Replay each recording with 0, 5, 10, 20 and 40 s of second-pass timing error")
     suite.add_argument("--substitute", action="store_true",
                         help="Test a missing flight replaced by a similar trajectory, using --seeds")
+    parser.add_argument("--reports", action="store_true",
+                        help="Add motion data and measurement noise. By itself, also test turns and delayed reports")
     suite.add_argument("--weather", choices=("exact", "perturbed"),
                        help="Supply the simulated wind and temperature, optionally with errors")
     args = parser.parse_args()
+    if args.reports and args.wide:
+        parser.error("The fixed long recordings have no velocity reports")
     if args.seeds and args.wide:
         parser.error("The long recordings use fixed scenes")
     seeds = range(*args.seeds) if args.seeds else SEEDS
@@ -309,15 +382,20 @@ def main():
         run = wide_trial
     elif args.timing:
         keys = [(seed, gap) for gap in (0, 5, 10, 20, 40) for seed in seeds]
-        run = timing_trial
+        run = partial(timing_trial, reports=args.reports)
     else:
-        kinds = VARIABLE_PASSES+VARIABLE_CONTROLS if args.variable else PASSES+CONTROLS
-        if args.substitute:
+        if args.variable:
+            kinds = VARIABLE_PASSES + VARIABLE_CONTROLS
+        elif args.substitute:
             kinds = ("substitute",)
-        if args.weather:
+        elif args.weather:
             kinds = ("wind", "traffic", "missing", "clock", "ambiguous")
+        elif args.reports:
+            kinds = REPORT_PASSES + REPORT_CONTROLS
+        else:
+            kinds = PASSES + CONTROLS
         keys = [(seed, kind) for kind in kinds for seed in seeds]
-        run = partial(trial, weather=args.weather)
+        run = partial(trial, weather=args.weather, reports=args.reports)
     with args.output.open("x", newline="", encoding="utf-8") as out, ProcessPoolExecutor(args.jobs) as pool:
         rows = []
         for row in pool.map(run, keys):
@@ -332,7 +410,7 @@ def main():
             elif len(rows) % len(seeds) == 0:
                 batch = rows[-len(seeds):]
                 out.flush()
-                positive = row["kind"] in PASSES+VARIABLE_PASSES and not row.get("gap_s")
+                positive = row["kind"] in POSITIVE_CASES and not row.get("gap_s")
                 metric = "within_150m_with_pair" if positive else "false_release"
                 label = f'{abs(row["gap_s"])}s offset' if args.timing else row["kind"]
                 print(label, len(batch), "trials,", sum(r["released"] for r in batch),

@@ -50,6 +50,32 @@ Two sites lacked continuous adjacent minutes. Four of six airport-adjacent pairs
 
 We chose one pair per site from the same April labels, using two distinct propeller aircraft with different headings. The two clip starts were 110–3,600 seconds apart. We required at least ten seconds on each side of the expected closest approach, a slant range up to 3.5 km, speed of 40–140 m/s and height over 250 m. We favoured the smallest maximum range before listening. The wider test joined only clips with matching formats and exact chronological continuity. All timings were left intact.
 
+## Can two useful passes be in the same short clip?
+
+**Yes.** We chose nine more outdoor sites before listening. In one half hour, the search with weather found a location 69 m from the published point. Both useful pitch traces came from the last four minutes. When we tried that one excerpt by itself afterward, it gave a location 65 m away. This follow-up used the same recording and counts as one site.
+
+The two-file command looks for one pass per file. Pairing the last four minutes with an earlier clip missed the location. Keep the original continuous audio if you have it.
+
+| Input to [0.6.1](https://github.com/KhyBolt/aircraft-doppler/tree/b373e91) | Two or more traces | Locations, default | Locations, with weather |
+| --- | ---: | ---: | ---: |
+| Continuous half hour | 7/9 | 0/9 | 1/9 |
+| Two four-minute excerpts | 5/9 | 0/9 | 0/9 |
+| Swapped half hours | 7/9 | 0/9 | 0/9 |
+| Two excerpts with a 31-second gap error | 5/9 | 0/9 | 0/9 |
+
+None of these 72 searches timed out. We used the same regional flight and weather files for the long and short inputs. The aircraft that produced the sound may differ from the ones used to select a recording.
+
+<details>
+<summary>How we chose these nine sites</summary>
+
+We excluded previously tested stations from the April 7–9, 2024 study. All nine additional stations were over 10 km from a medium or large airport. Each recording had device timing and a known duration. We used the earliest qualifying second pass within two hours of the start, with at least two minutes on either side of both passes.
+
+We required two different propeller aircraft with closest approaches 250–1,560 seconds apart, courses about 20 degrees or more from parallel or opposite, speed of 40–140 m/s, geometric height over 250 m and slant distance up to 3.5 km. Each track needed at least five reports and gaps of at most 20 seconds. The selected half hour ended two minutes after the second pass or 30 minutes after the start, whichever came later. We centered each shorter clip on a predicted pass.
+
+The 10 km square moved independently by up to 4 km per axis (NumPy seed 718316). We estimated height at its center, rounded to 10 m, and used ±80 seconds around the device time. For the swaps, each station received the next recording in selection order, wrapping around at the end.
+
+</details>
+
 ## How accurate do the timestamps need to be?
 
 The solver can correct **one shared offset**. A gap error moves only the second flight and can make the two tracks fit somewhere else.
