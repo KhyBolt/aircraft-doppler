@@ -27,6 +27,16 @@ ARCHIVE_PRE_ROLL_S = 180
 ARCHIVE_POST_ROLL_S = 15
 
 
+def _unrecorded_interval(epoch, first_duration, clip_gap, clock_radius):
+    """Keep both verification clocks, sound travel and interpolation context."""
+    # The challenge with separate clocks ranges twice as far as the fit.
+    # Keep a further three minutes of reports on either side of the gap.
+    padding = 2 * clock_radius + ARCHIVE_PRE_ROLL_S
+    start = epoch + first_duration + padding
+    end = epoch + clip_gap - padding
+    return (start, end) if end > start else None
+
+
 def _adjust_positions(times, points, velocities):
     """Blend positions and measured displacement without filling gaps.
 
@@ -191,9 +201,13 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=N
             archive_info.update(requested_start_utc=datetime.fromtimestamp(start, timezone.utc).isoformat(),
                                 requested_end_utc=datetime.fromtimestamp(stop, timezone.utc).isoformat())
             save_csv = output / "tracks.csv" if save_tracks else None
+            gap = None
+            if second_audio is not None:
+                gap = _unrecorded_interval(anchor.timestamp(), report["clip_durations_s"][0],
+                                           clip_gap_s, time_radius_s)
             try:
                 catalogue, audit = fetch_regional_tracks(area_center, area_width_km, start, stop,
-                                                         deadline=deadline, save_csv=save_csv)
+                                                         deadline=deadline, save_csv=save_csv, skip_interval=gap)
             except ArchiveError as error:
                 status = "archive_timeout" if isinstance(error, ArchiveTimeout) else "archive_unavailable"
                 archive_info["status"] = status

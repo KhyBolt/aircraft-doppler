@@ -218,6 +218,56 @@ class ArchiveTests(unittest.TestCase):
             with self.assertRaisesRegex(archive.ArchiveError, "complete interval"):
                 self.fetch(end=UTC + 40)
 
+    def test_separated_windows_preserve_one_aircraft_and_skip_the_gap_on_replay(self):
+        delay = 20 * 3600
+        first = [sample(i*4, lon=i*.002) for i in range(6)]
+        second = [sample(delay+i*4, lon=i*.002) for i in range(6)]
+        gap = UTC+45.1252, UTC+delay-31.5004
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)/"tracks.csv"
+            with patch.object(archive, "_fetch", side_effect=[first, second]) as fetch:
+                live, audit = archive.fetch_regional_tracks(
+                    CENTER, 10, UTC, UTC+delay+60, skip_interval=gap, save_csv=out)
+            offline = load_tracks(out)
+            self.assertEqual(audit["queries"], 2)
+            self.assertEqual(audit["retained_aircraft"], 1)
+            self.assertEqual(len(audit["queried_intervals_utc"]), 2)
+            self.assertEqual([parsed_limits(c.args[0]) for c in fetch.call_args_list],
+                             [[int(UTC*1000), math.ceil(gap[0]*1000)],
+                              [math.floor(gap[1]*1000), int((UTC+delay+60)*1000)]])
+            self.assertEqual(len(live), 2)
+            self.assertNotEqual(live[0].flight_id, live[1].flight_id)
+            self.assertEqual(live[0].aircraft_id, live[1].aircraft_id)
+            for a, b in zip(live, offline, strict=True):
+                self.assertEqual(a.flight_id, b.flight_id)
+                self.assertEqual(a.aircraft_id, b.aircraft_id)
+                np.testing.assert_array_equal(a.t, b.t)
+                np.testing.assert_array_equal(a.xyz, b.xyz)
+
+    def test_second_window_failure_cannot_leave_partial_history(self):
+        rows = [sample(i*4, lon=i*.002) for i in range(6)]
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)/"tracks.csv"
+            with patch.object(archive, "_fetch", side_effect=[rows, archive.ArchiveTimeout("Timeout")]):
+                with self.assertRaises(archive.ArchiveTimeout):
+                    archive.fetch_regional_tracks(CENTER, 10, UTC, UTC+8000,
+                                                  skip_interval=(UTC+60, UTC+7950), save_csv=out)
+            self.assertFalse(out.exists())
+
+    def test_gap_keeps_the_outer_limits_and_short_requests_intact(self):
+        with patch.object(archive, "_fetch", return_value=[]) as fetch:
+            with self.assertRaises(archive.ArchiveError):
+                archive.fetch_regional_tracks(CENTER, 10, UTC, UTC+31*3600,
+                                              skip_interval=(UTC+60, UTC+31*3600-60))
+            for gap in ((UTC-1, UTC+30), (UTC+60, UTC+50), (UTC+40, math.nan)):
+                with self.assertRaises(archive.ArchiveError):
+                    archive.fetch_regional_tracks(CENTER, 10, UTC, UTC+6000, skip_interval=gap)
+            fetch.assert_not_called()
+            _, audit = archive.fetch_regional_tracks(CENTER, 10, UTC, UTC+2400,
+                                                     skip_interval=(UTC+240, UTC+2100))
+            fetch.assert_called_once()
+            self.assertEqual(audit["queried_intervals_utc"], [audit["interval_utc"]])
+
     def test_transport_limits_and_useful_errors(self):
         checks = [(b'{"data": [', "invalid or incomplete JSON"),
                   (b'{"rows": 2, "data":[]}', "incomplete response"),

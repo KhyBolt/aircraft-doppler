@@ -376,20 +376,36 @@ def _make_tracks(grouped, audit, deadline, *, save_csv=None):
     return sorted(tracks, key=lambda track: track.flight_id)
 
 
-def fetch_regional_tracks(area_center, area_width_km, start_epoch_s, end_epoch_s, *, deadline=None, save_csv=None):
+def fetch_regional_tracks(area_center, area_width_km, start_epoch_s, end_epoch_s, *,
+                          deadline=None, save_csv=None, skip_interval=None):
     """Return ECEF tracks and audit for a caller-padded emission interval, or fail closed.
 
     The staging index can have reception gaps and ingestion lag. Completing
     the query does not guarantee that every audible aircraft was recorded.
     """
     left, right = _utc_limits(start_epoch_s, end_epoch_s)
+    intervals = [(left, right)]
+    if skip_interval is not None:
+        gap_start, gap_end = skip_interval
+        if not start_epoch_s < gap_start < gap_end < end_epoch_s:
+            raise ArchiveError("The unrecorded interval must lie within the requested time range")
+        # Round outward around both recordings. Avoid an extra round trip
+        # for short spans and never connect two legs across omitted time.
+        finish = math.ceil(gap_start * 1000)
+        resume = math.floor(gap_end * 1000)
+        if right-left > _HOUR_MS and resume-finish > 1000*_MAX_CHECKED_GAP_S:
+            intervals = [(left, finish), (resume, right)]
+
+    def utc(ms):
+        return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat()
+
     boxes = _bounds(area_center, area_width_km)
     spatial = " OR ".join(_spatial_clause(box) for box in boxes)
     if deadline is None:
         deadline = perf_counter() + 60
     audit = {"provider": _SOURCE, "index": "adsb.exposed (public staging)",
-             "license": "ODbL-1.0", "interval_utc": [datetime.fromtimestamp(t / 1000, timezone.utc).isoformat()
-                                                     for t in (left, right)],
+             "license": "ODbL-1.0", "interval_utc": [utc(left), utc(right)],
+             "queried_intervals_utc": [[utc(lo), utc(hi)] for lo, hi in intervals],
              "spatial_bounds_west_south_east_north": [list(box) for box in boxes],
              "height_datum": "WGS84 ellipsoid",
              "queries": 0, "complete_intervals": 0, "empty_intervals": 0, "rows_received": 0,
@@ -425,11 +441,11 @@ def fetch_regional_tracks(area_center, area_width_km, start_epoch_s, end_epoch_s
                 icao, stamp, *sample = parsed
                 grouped[icao][stamp].add(tuple(sample))
 
-    cursor = left
-    while cursor < right:
-        end = min(right, cursor + _HOUR_MS, (cursor // _DAY_MS + 1) * _DAY_MS)
-        collect(cursor, end)
-        cursor = end
+    for cursor, stop in intervals:
+        while cursor < stop:
+            end = min(stop, cursor + _HOUR_MS, (cursor // _DAY_MS + 1) * _DAY_MS)
+            collect(cursor, end)
+            cursor = end
     tracks = _make_tracks(grouped, audit, deadline, save_csv=save_csv)
     _seconds_left(deadline)
     audit["retained_segments"] = len(tracks)

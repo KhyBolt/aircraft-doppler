@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 
 import numpy as np
 from numpy.testing import assert_allclose
@@ -111,6 +112,29 @@ class WeatherTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "No time left"):
                 fetch_weather("auto", (40., -84., 0.), 0., 0., 100., None, deadline=-1)
             request.assert_not_called()
+
+    def test_interrupted_download_retries_once_with_remaining_time(self):
+        t = 1712505600
+        payload = json.dumps(example()).encode()
+        with (tempfile.TemporaryDirectory() as folder,
+              patch("aircraft_doppler.weather.perf_counter", side_effect=[10, 28]),
+              patch("aircraft_doppler.weather.urlopen",
+                    side_effect=[URLError(TimeoutError()), BytesIO(payload)]) as request):
+            dest = Path(folder)/"weather.json"
+            fetch_weather("auto", (40., -84., 115.), t, t, t+3590, dest, deadline=35)
+            self.assertEqual(dest.read_bytes(), payload)
+            self.assertEqual([c.kwargs["timeout"] for c in request.call_args_list], [20, 7])
+
+    def test_no_retries_for_http_errors_or_past_deadline(self):
+        for error, ticks, calls in ((HTTPError("url", 429, "slow down", {}, None), [0], 1),
+                                    (TimeoutError(), [2, 10], 1),
+                                    (ConnectionResetError(), [1, 2], 2)):
+            with (self.subTest(error=type(error)),
+                  patch("aircraft_doppler.weather.perf_counter", side_effect=ticks),
+                  patch("aircraft_doppler.weather.urlopen", side_effect=error) as request):
+                with self.assertRaisesRegex(ValueError, "No time left|weather unavailable"):
+                    fetch_weather("auto", (40., -84., 0.), 0., 0., 100., None, deadline=10)
+                self.assertEqual(request.call_count, calls)
 
     def test_an_incompatible_bystander_does_not_discard_valid_tracks(self):
         times = np.arange(80.)

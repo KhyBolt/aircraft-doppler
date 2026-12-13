@@ -5,7 +5,7 @@ A column is a spatial approximation, not an observation at the microphone.
 """
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead
 import json
 import math
 from pathlib import Path
@@ -97,6 +97,23 @@ class Atmosphere:
         return cls(times-epoch, heights, np.asarray(profiles))
 
 
+def _download_profile(url, deadline):
+    """Retry an interrupted connection once within the original search budget."""
+    for attempt in range(2):
+        timeout = 20 if deadline is None else min(20, deadline-perf_counter())
+        if timeout <= 0:
+            raise ValueError("No time left for the requested weather lookup")
+        try:
+            with urlopen(url, timeout=timeout) as response:
+                return response.read(_LIMIT+1)
+        except (OSError, HTTPException) as error:
+            reason = getattr(error, "reason", error)
+            if not attempt and isinstance(reason, (TimeoutError, ConnectionResetError, IncompleteRead)):
+                continue
+            raise ValueError("Historical GFS weather unavailable. Retry, supply saved --weather JSON "
+                             "or omit --weather to run the still-air model.") from error
+
+
 def fetch_weather(source, center, epoch, start, end, destination, deadline=None):
     """Only 'auto' contacts Open-Meteo. Saved JSON replays entirely offline."""
     if source == "auto":
@@ -106,15 +123,7 @@ def fetch_weather(source, center, epoch, start, end, destination, deadline=None)
                   "start_date": datetime.fromtimestamp(start, timezone.utc).date().isoformat(),
                   "end_date": datetime.fromtimestamp(math.ceil(end/3600)*3600, timezone.utc).date().isoformat(),
                   "hourly": ",".join(hourly_variables()), "models": "gfs_global", "wind_speed_unit": "ms"}
-        timeout = 20 if deadline is None else min(20, deadline-perf_counter())
-        if timeout <= 0:
-            raise ValueError("No time left for the requested weather lookup")
-        try:
-            with urlopen(_SOURCE + urlencode(params), timeout=timeout) as response:
-                raw = response.read(_LIMIT+1)
-        except (OSError, HTTPException) as error:
-            raise ValueError("Historical GFS weather unavailable. Retry, supply saved --weather JSON "
-                             "or omit --weather to run the still-air model.") from error
+        raw = _download_profile(_SOURCE + urlencode(params), deadline)
     else:
         with Path(source).open("rb") as stream:
             raw = stream.read(_LIMIT+1)

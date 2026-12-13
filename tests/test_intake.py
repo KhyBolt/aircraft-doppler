@@ -497,6 +497,29 @@ class TwoClipIntakeTests(unittest.TestCase):
                       "--start-utc", "2024-04-07T16:34:18Z", "--area-center", "0", "0", "0",
                       "--output", self.root / output, *options)
 
+    def test_long_gap_uses_just_the_two_clip_windows_on_different_utc_days(self):
+        wavfile.write(self.first, 8000, np.tile(tone(120), 22))
+        wavfile.write(self.second, 8000, np.tile(tone(120), 23))
+        times = np.arange(2, 63, .5)
+        event = Event((2., 62.5), 32., (90, 125, .2),
+                      trace_points=np.column_stack((times, 130 - .6 * times)).tolist())
+        proposal = {"center_audio_s": 32.}
+        detected = ([event], {"selected": [proposal], "supported_proposals": [proposal], "rejected": []})
+        gap = 20*3600 + .25
+        with (patch("aircraft_doppler.wide.detect_field_events", return_value=detected),
+              patch("aircraft_doppler.archive._fetch", return_value=[]) as fetch):
+            code, stdout, stderr = invoke(
+                "locate", "--audio", self.first, "--second-audio", self.second, "--clip-gap-s", gap,
+                "--start-utc", "2024-04-07T16:34:18Z", "--time-radius-s", 80,
+                "--area-center", 0, 0, 0, "--output", self.root/"gap")
+        self.assertEqual((code, stderr), (2, ""))
+        receipt = json.loads(stdout)["flight_data"]
+        self.assertEqual(receipt["status"], "archive_no_tracks")
+        self.assertEqual(fetch.call_count, 2)
+        intervals = receipt["audit"]["queried_intervals_utc"]
+        self.assertEqual([[(_utc(s).timestamp()-self.epoch) for s in pair] for pair in intervals],
+                         [[-260, 66+340], [gap-340, gap+69+95]])
+
     def test_locate_rejects_invalid_clip_options_and_bounds(self):
         cases = [(("--clip-gap-s", 3), "--clip-gap-s requires --second-audio"),
                  (("--second-start-utc", "2024-04-07T16:35:18Z"), "--second-start-utc requires --second-audio"),
