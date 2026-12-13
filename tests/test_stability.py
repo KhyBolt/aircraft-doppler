@@ -10,10 +10,10 @@ from aircraft_doppler.corroboration import split_trace
 from aircraft_doppler.matching import Profile
 from aircraft_doppler.physics import Track, forward_curve
 from aircraft_doppler.search import Event
-from aircraft_doppler.stability import check_stability, fit_pair, survey_modes
+from aircraft_doppler.stability import check_stability, fit_pair, refine_pitch, survey_modes
 
 
-def scene(clocks, slopes=(0., 0.), translation=None, source_hz=120.):
+def scene(clocks, slopes=(0., 0.), translation=None, source_hz=120., half_span_s=30.):
     tracks = []
     events = []
     observer = (500., -500., 0.)
@@ -28,7 +28,7 @@ def scene(clocks, slopes=(0., 0.), translation=None, source_hz=120.):
         if translation is not None:
             tracks.append(Track(f"other-{i}", u+mid, xyz+translation))
         curve = forward_curve(track, observer)
-        t = np.arange(-30., 30.1, .25)+mid
+        t = np.arange(-half_span_s, half_span_s+.1, .25)+mid
         emission = np.interp(t+clock, curve.arrival_s, curve.emission_s)
         source = source_hz+slope*(emission-emission[len(t)//2])
         hz = source*np.interp(t+clock, curve.arrival_s, curve.ratio)
@@ -310,3 +310,69 @@ class StabilityTests(unittest.TestCase):
         audit, reasons = check_stability(profile, (0, 1), win, table, held, sparse, 2000)
         self.assertFalse(audit["consistent"])
         self.assertTrue(any("same flights" in reason for reason in reasons))
+
+    def test_small_engine_trend_is_locked_before_seeing_any_reserved_block(self):
+        profile, held, _, table = scene((2., 2.), (.003, -.003), source_hz=320., half_span_s=49.)
+        winner = fit_pair(profile, (0, 1), table.iloc[0], 2000)
+        raw = profile.traces[0].copy()
+        check = held[0][0].copy()
+        fit, traces, blocks, audit = refine_pitch(profile, (0, 1), winner, held, 2000)
+        assert_allclose((fit.x_m, fit.y_m), (500., -500.), atol=2.)
+        self.assertEqual(fit.flight_pair, winner.flight_pair)
+        self.assertLess(fit.loss_hz2, winner.loss_hz2)
+        assert_allclose(audit["emitted_slopes_hz_s"], (.003, -.003), atol=.0005)
+        self.assertGreater(audit["position_shift_m"], 5.)
+        assert_allclose(profile.traces[0], raw)
+        assert_allclose(held[0][0], check)
+
+        # Alter a reserved measurement. Only its corrected value may change.
+        held[0][0][:, 1] += .5
+        other, training, reserved, details = refine_pitch(profile, (0, 1), winner, held, 2000)
+        self.assertEqual(details, audit)
+        self.assertTrue(other.equals(fit))
+        assert_allclose(training[0], traces[0])
+        assert_allclose(reserved[0][0][:, 1], blocks[0][0][:, 1]+.5)
+
+    def test_slow_change_across_a_long_pass_can_correct_more_than_one_cell(self):
+        profile, held, _, table = scene((2., 2.), (.012, -.012), source_hz=320., half_span_s=49.)
+        win = fit_pair(profile, (0, 1), table.iloc[0], 2000)
+        fit, _, _, audit = refine_pitch(profile, (0, 1), win, held, 2000)
+        self.assertGreater(np.hypot(win.x_m-500., win.y_m+500.), 25.)
+        self.assertLess(np.hypot(fit.x_m-500., fit.y_m+500.), 10.)
+        self.assertGreater(audit["position_shift_m"], 25.)
+        self.assertEqual(fit.flight_pair, win.flight_pair)
+
+    def test_a_jump_or_a_reversal_is_not_a_sustained_pitch_change(self):
+        from aircraft_doppler.stability import _sustained_trend
+
+        t = np.arange(90.)
+        ratio = 1. - t / 300.
+        curve = (t + 4., ratio)
+
+        def follows(hz):
+            return _sustained_trend(t, hz * ratio, t, curve, 4., .02, .1)
+
+        self.assertTrue(follows(100. + .02*t))
+        self.assertFalse(follows(100. + (t >= 45.)))
+        rise = 100. + .02*t
+        rise[30:60] = rise[30:60][::-1]
+        self.assertFalse(follows(rise))
+
+    def test_flat_short_or_too_steep_traces_keep_the_original_fit(self):
+        for slope, half_span in ((0., 49.), (.003, 19.), (.045, 49.)):
+            with self.subTest(slope=slope):
+                profile, held, _, table = scene((2., 2.), (slope, -slope), source_hz=320.,
+                                                half_span_s=half_span)
+                win = fit_pair(profile, (0, 1), table.iloc[0], 2000)
+                self.assertIsNone(refine_pitch(profile, (0, 1), win, held, 2000))
+
+    def test_similar_tracks_power_change_and_small_timing_edits(self):
+        from benchmarks.field_trials import timing_trial, trial
+
+        for case in ((7879, "substitute"), (7945, "substitute"), (7403, "power"),
+                     (8425, "power_turn"), (8629, "power_turn"), (8696, "cruise_edit"), (7132, "late")):
+            with self.subTest(case=case):
+                self.assertEqual(trial(case, reports=True)["status"], "abstained")
+        for case in ((8016, 5), (8076, 10), (8148, 10)):
+            with self.subTest(case=case):
+                self.assertEqual(timing_trial(case, reports=True)["status"], "abstained")

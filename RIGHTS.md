@@ -70,6 +70,12 @@ The published evaluation includes aggregate measurements and generated
 test cases. No third-party audio, station databases, weather files,
 or surveillance data are redistributed here.
 
+The desktop example and `example --showcase` download the original May 16
+recordings R40 and R30 from [Praveen Pathak’s study](https://doi.org/10.5281/zenodo.24075029).
+The comparison point on the map comes from the same study's results table.
+The study data are [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The download includes the credit in `audio/SOURCE.txt`.
+
 The [Livermore input verifier](benchmarks/livermore-inputs.md) acquires the
 two original WAVs from Praveen Pathak, *Aeroplane data full analysis and
 raw files*, v2 [Zenodo 24075029](https://doi.org/10.5281/zenodo.24075029),

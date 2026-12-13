@@ -40,7 +40,7 @@ class Spectrogram:
 
 
 def _ffmpeg() -> str:
-    """Prefer the system decoder, falling back to the optional media wheel."""
+    """Prefer the system decoder, falling back to the installed media wheel."""
     executable = shutil.which("ffmpeg")
     if executable:
         return executable
@@ -57,9 +57,9 @@ def _decode_media(path: Path, out: Path) -> None:
         subprocess.run([_ffmpeg(), "-nostdin", "-hide_banner", "-v", "error", "-xerror",
                         "-protocol_whitelist", "file", "-i", str(path.resolve()), "-map", "0:a:0",
                         "-c:a", "pcm_f32le", "-rf64", "auto", str(out)],
-                       check=True, stderr=subprocess.PIPE)
+                       check=True, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except FileNotFoundError as exc:
-        raise ValueError('Install ffmpeg or run python -m pip install ".[media]" for compressed audio/video.') from exc
+        raise ValueError("Install ffmpeg or run python -m pip install imageio-ffmpeg for compressed audio/video.") from exc
     except subprocess.CalledProcessError as exc:
         detail = exc.stderr.decode("utf-8", errors="replace").strip()
         if "matches no streams" in detail or "does not match any streams" in detail:

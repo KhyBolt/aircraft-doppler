@@ -17,7 +17,7 @@ from aircraft_doppler.archive import ArchiveError, ArchiveTimeout
 from aircraft_doppler.audio import _decode_media, audio_channels, read_audio
 from aircraft_doppler.benchmark import _write_json
 from aircraft_doppler.cli import main
-from aircraft_doppler.intake import _lat_lon, _local_frame, _utc
+from aircraft_doppler.intake import _guidance, _lat_lon, _local_frame, _utc
 from aircraft_doppler.io import load_tracks
 from aircraft_doppler.physics import Track, forward_curve, geodetic_to_ecef
 from aircraft_doppler.search import Event
@@ -49,6 +49,16 @@ def invoke(*args, terminal=False):
 
 
 class LocationSummaryTests(unittest.TestCase):
+    def test_clock_boundary_is_distinct_from_a_timeout(self):
+        result = {"status": "abstained", "ridges_detected": 2, "clock_half_width_s": 80,
+                  "abstention_reasons": ["Best clock offset reaches the global uncertainty bound"]}
+        self.assertIn("--time-radius-s 120", _guidance(result, 120))
+        result["clock_half_width_s"] = 120
+        self.assertIn("time zone", _guidance(result, 120))
+        self.assertNotIn("--time-radius-s", _guidance(result, 120))
+        result["status"] = "timed_out"
+        self.assertIn("--max-seconds", _guidance(result, 120))
+
     def test_installed_version(self):
         self.assertEqual(invoke("--version"), (0, f"aircraft-doppler {__version__}\n", ""))
 

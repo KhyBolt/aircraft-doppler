@@ -140,6 +140,29 @@ class ArchiveTests(unittest.TestCase):
                     np.testing.assert_array_equal(original.t, replayed.t)
                     np.testing.assert_allclose(original.xyz, replayed.xyz, atol=1.e-7)
 
+    def test_fine_height_rounding_requires_evidence_and_replays_offline(self):
+        # A 16 m horizontal discrepancy and 50 ft reported climb are
+        # compatible with the speed reports only after accounting for
+        # rounding. The next larger climb must still split the track.
+        for before, after, connected in [(4975, 5025, True), (4975, 5050, False), (5000, 5050, False)]:
+            rows = []
+            for t in (0, 6, 12, 18, 37, 43, 49, 55):
+                x = 140*1852/3600*t + (16. if t > 18 else 0.)
+                height = 5000 if t < 18 else before if t == 18 else after
+                rows.append(sample(t, lon=x/111319.49, altitude=height, motion=(140., 90., 0.)))
+            with (self.subTest(before=before, after=after), tempfile.TemporaryDirectory() as folder,
+                  patch.object(archive, "_fetch", return_value=rows)):
+                path = Path(folder)/"area.csv"
+                tracks, audit = archive.fetch_regional_tracks(CENTER, 10, UTC, UTC+180, save_csv=path)
+                self.assertEqual(len(tracks), 1 if connected else 2)
+                self.assertEqual(audit["motion_checked_intervals"], int(connected))
+                saved = load_tracks(path)
+                self.assertEqual(len(saved), len(tracks))
+                self.assertEqual(sum(len(t.t) for t in saved), len(rows))
+                for original, replay in zip(tracks, saved, strict=True):
+                    np.testing.assert_array_equal(original.t, replay.t)
+                    np.testing.assert_allclose(original.xyz, replay.xyz, atol=1.e-7)
+
     def test_sparse_samples_require_matching_velocity_at_both_endpoints(self):
         east = (140., 90., 0.)
 

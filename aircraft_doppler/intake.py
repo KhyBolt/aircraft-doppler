@@ -18,7 +18,7 @@ from .motion import fit_positions
 from .physics import geodetic_to_ecef
 from .result_map import diagnostic_candidate, read_scored_grids, write_evaluated_grid, write_result_map
 from .weather import fetch_weather
-from .wide import BudgetExceeded, CLOCK_HALF_S, EDGE_M, SOUND_MPS, _sha256, infer
+from .wide import BudgetExceeded, CLOCK_BOUND_REASON, CLOCK_HALF_S, EDGE_M, SOUND_MPS, _sha256, infer
 
 # Include tracks emitted before sound reached the recorder and sample endpoints
 # across UTC boundaries. This is a query margin, not a guaranteed listening radius.
@@ -89,6 +89,12 @@ def _guidance(result, max_seconds):
         return "Try a recording with two distinct flyovers where you can hear the pitch drop as each plane passes."
     if result["ridges_detected"] == 1:
         return "Include a second clear flyover recorded from the same spot. Keep the original timing."
+    if CLOCK_BOUND_REASON in result["abstention_reasons"]:
+        advice = ("The best match falls at the edge of the clock range. "
+                  "Check the time zone and the UTC time of the first audio sample.")
+        if result["clock_half_width_s"] < 120:
+            advice += " If the clock could be off by two minutes, try --time-radius-s 120 in a new folder."
+        return advice
     if result["diagnostic_candidate"] is None:
         return "Check the time zone, recording start and flight coverage for both passes."
     return "The best fit did not pass verification. Check the timing and try another pair of flyovers."

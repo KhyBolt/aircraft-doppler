@@ -90,3 +90,21 @@ class MotionTests(unittest.TestCase):
         fitted, _ = fit_positions(self.t, pos, rate)
         assert_allclose(fitted[2:-2], pos[2:-2], atol=2.)
         assert_allclose(_local_motion(self.t, pos, -rate, pos), pos, atol=1e-7)
+
+    def test_turn_across_the_heading_boundary_with_irregular_reports(self):
+        # A steady turn through the negative x direction crosses +/- pi.
+        t = np.cumsum(np.resize([2., 6., 3., 5.], 43))
+        t -= t[len(t)//2]
+        for omega in (-.018, .018):
+            with self.subTest(omega=omega):
+                a = omega*t
+                r = 90./omega
+                xyz = np.column_stack((-r*np.sin(a), r*(np.cos(a)-1.), 850.+.9*t))
+                velocity = np.column_stack((-90.*np.cos(a), -90.*np.sin(a), np.full_like(t, .9)))
+                velocity[3::6] = np.nan
+                fallback = xyz + [4., 2., 3.]
+                fitted = _local_motion(t, xyz, velocity, fallback, 23)
+                assert_allclose(fitted, xyz, atol=1.e-7)
+                assert_array_equal(_local_motion(t, xyz, -velocity, fallback, 23), fallback)
+                velocity[::2] = np.nan
+                assert_array_equal(_local_motion(t, xyz, velocity, fallback, 23), fallback)

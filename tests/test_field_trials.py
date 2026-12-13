@@ -74,3 +74,18 @@ class MotionTrialsTest(unittest.TestCase):
         self.assertTrue(row["false_release"])
         self.assertFalse(row["within_150m_with_pair"])
         self.assertFalse(row["right_pair"])
+
+    def test_engine_controls_change_the_timing_or_the_catalogue_separately(self):
+        for name in ("power", "cruise"):
+            with self.subTest(name=name):
+                sound, rows, truth = field.render(7412, name, reports=True)
+                edited, same, _ = field.render(7412, name+"_edit", reports=True)
+                swapped, other, _ = field.render(7412, name+"_substitute", reports=True)
+                np.testing.assert_array_equal(sound, swapped)
+                missing = truth[-1][1]
+                ids = {r[0] for r in rows}
+                self.assertNotIn(missing, {r[0] for r in other})
+                self.assertEqual([r for r in rows if r[0] != missing],
+                                 [r for r in other if r[0] in ids])
+                self.assertEqual(rows, same)
+                self.assertGreater(np.count_nonzero(sound != edited), 100)

@@ -118,42 +118,78 @@ def _adjust_positions(times, points, velocities):
     return solveh_banded(system, rhs, lower=True), int(valid.sum())
 
 
-def _local_motion(times, points, velocities, baseline):
-    """Blend in constant-acceleration fits only where the data support them."""
-    if len(times) < WINDOW or np.diff(times).min() < .25:
+def _turn_rate(dt, rates, known):
+    """Local heading change in radians/s, unwrapped about the average heading."""
+    east, north = rates[:, :, 0], rates[:, :, 1]
+    x, y = east.sum(1)[:, None], north.sum(1)[:, None]
+    heading = np.arctan2(north*x - east*y, east*x + north*y)
+    center = (dt*known).sum(1) / np.maximum(known.sum(1), 1)
+    time = (dt - center[:, None])*known
+    omega = (time*heading).sum(1) / np.maximum(1., (time*time).sum(1))
+    # Small turns already fit the quadratic. Avoid wrapping a steep turn.
+    omega[(abs(omega) < .0035) | (abs(omega)*np.ptp(dt, axis=1) > 2.5)] = 0.
+    return omega
+
+
+def _motion_fit(dt, observed, rates, known, weight, omega=None):
+    """Jointly fit position and its derivative for each sliding window."""
+    # With no turn this is p0 + v0*t + a*t²/2. For a steady turn use
+    # sin(wt)/w and (1-cos(wt))/w² instead. sinc gives the limits at w=0.
+    if omega is None:
+        first, second, rate = dt, .5 * dt**2, np.ones_like(dt)
+    else:
+        angle = dt * omega[:, None]
+        first = dt * np.sinc(angle / np.pi)
+        second = .5 * (dt * np.sinc(angle / (2*np.pi)))**2
+        rate = np.cos(angle)
+    x = np.stack((np.ones_like(dt), first, second), axis=-1)
+    dx = np.stack((np.zeros_like(dt), rate, first), axis=-1)*known[..., None]
+    design = np.concatenate((x, dx * weight), axis=1)
+    target = np.concatenate((observed, rates * weight), axis=1)
+    transpose = design.transpose(0, 2, 1)
+    coeff = np.linalg.solve(transpose @ design, transpose @ target)
+    predicted = x @ coeff
+    pos_error = ((predicted - observed)**2).sum(axis=(1, 2))
+    rate_error = ((dx @ coeff - rates)**2).sum(axis=(1, 2))
+    return predicted, pos_error, rate_error
+
+
+def _local_motion(times, points, velocities, baseline, width=WINDOW):
+    """Use the longer, smoother fit only where both positions and rates agree."""
+    if len(times) < width or np.diff(times).min() < .25:
         return baseline
-    start = np.arange(len(times) - WINDOW + 1)
-    rows = start[:, None] + np.arange(WINDOW)
-    middle = rows[:, WINDOW // 2]
+    start = np.arange(len(times) - width + 1)
+    rows = start[:, None] + np.arange(width)
+    middle = rows[:, width // 2]
     dt = times[rows] - times[middle, None]
     observed = points[rows] - points[middle, None]
     rates = velocities[rows]
     known = np.isfinite(rates).all(axis=2)
     rate_count = known.sum(axis=1)
-
-    # Fit position p0 + v0*t + a*t²/2 and its derivative simultaneously.
-    # Missing reports add no equations. Fit all three coordinates together.
-    x = np.stack((np.ones_like(dt), dt, .5 * dt**2), axis=-1)
-    dx = np.stack((np.zeros_like(dt), np.ones_like(dt), dt), axis=-1) * known[..., None]
-    design = np.concatenate((x, dx * RATE_WEIGHT_S), axis=1)
     rates = np.where(known[..., None], rates, 0.)
-    target = np.concatenate((observed, rates * RATE_WEIGHT_S), axis=1)
-    transpose = design.transpose(0, 2, 1)
-    coeff = np.linalg.solve(transpose @ design, transpose @ target)
-    predicted = x @ coeff
+    if width == WINDOW:
+        predicted, pos, speed = _motion_fit(dt, observed, rates, known, RATE_WEIGHT_S)
+        position_limit, duration_limit = 12., 60.
+    else:
+        omega = _turn_rate(dt, rates, known)
+        xy, p, v = _motion_fit(dt, observed[:, :, :2], rates[:, :, :2], known, 10., omega)
+        z, q, w = _motion_fit(dt, observed[:, :, 2:], rates[:, :, 2:], known, 10.)
+        predicted = np.concatenate((xy, z), axis=-1)
+        pos, speed = p + q, v + w
+        position_limit, duration_limit = 10., 135.
 
-    # Reduce the weight rapidly once either residual exceeds 12 m or
-    # 1 m/s RMS. Don't extrapolate through a turn or across long intervals.
-    position_error = ((predicted - observed)**2).sum(axis=(1, 2)) / (WINDOW - 3)
-    rate_error = ((dx @ coeff - rates)**2).sum(axis=(1, 2)) / np.maximum(1, rate_count - 2)
-    disagreement = np.maximum(position_error / 12.**2, rate_error / 1.**2)
-    influence = 1. / (1. + disagreement**3)
-    influence[(rate_count < 5) | (np.ptp(dt, axis=1) > 60.)] = 0.
+    # Leave inconsistent measurements to the short-window estimate.
+    pos /= width - 3
+    speed /= np.maximum(1, rate_count - 2)
+    # Normalized by the position limit and a 1 m/s RMS speed limit.
+    disagreement = np.maximum(pos / position_limit**2, speed)
+    influence = (1. / (1. + disagreement**3) if width == WINDOW
+                 else np.clip(2. - 2.*disagreement, 0., 1.))
+    influence[(rate_count < .55*width) | (np.ptp(dt, axis=1) > duration_limit)] = 0.
 
-    # Several windows cover most reports. Taper each towards its ends.
     mass = np.zeros(len(times))
     correction = np.zeros_like(points)
-    for k, weight in enumerate(np.hanning(WINDOW + 2)[1:-1]):
+    for k, weight in enumerate(np.hanning(width + 2)[1:-1]):
         selected = slice(k, k + len(start))
         delta = points[middle] + predicted[:, k] - baseline[selected]
         mass[selected] += weight
@@ -173,6 +209,11 @@ def fit_positions(times, points, velocities):
             make_smoothing_spline(times, x, lam=penalty)(times)
             for x, penalty in zip(fitted.T, penalties, strict=True)
         ])
-    if count:
-        fitted = _local_motion(times, measured, velocities, fitted)
+    if count and len(times) >= WINDOW:
+        # Start locally. A second scale follows the reporting cadence,
+        # aiming for about 100 s across an entire pass.
+        cadence = np.median(np.diff(times))
+        width = int(np.clip(round(100 / cadence), 11, 27)) | 1
+        for size in sorted({WINDOW, 13, width}):
+            fitted = _local_motion(times, measured, velocities, fitted, size)
     return fitted, count

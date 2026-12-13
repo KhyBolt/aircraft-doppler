@@ -40,6 +40,7 @@ def main():
     parser = argparse.ArgumentParser(description="Estimate a stationary recorder's location from aircraft flyovers.")
     parser.add_argument("--version", action="version", version=f"aircraft-doppler {__version__}")
     sub = parser.add_subparsers(dest="command",required=True)
+    sub.add_parser("app", help="Open the desktop file picker for audio or video")
     demo = sub.add_parser("demo",help="Run an independent synthetic two-flyover benchmark")
     demo.add_argument("--output",default="validation/demo")
     bench = sub.add_parser("benchmark", help="Replay bundled offline synthetic WAV without event picks")
@@ -99,6 +100,8 @@ def main():
                         help="Use only this channel (default: try 0, then 1 if more passes are needed)")
     example = sub.add_parser(
         "example", help="Download two public Livermore phone clips and locate them with archived flights")
+    example.add_argument("--showcase", action="store_true",
+                         help="Use the May 16 portfolio example and show the study reference on the finished map")
     for command in (locate, example):
         command.add_argument("--weather", metavar="auto|FILE",
                             help="Optional historical wind and temperature. 'auto' sends the rounded center and "
@@ -167,6 +170,9 @@ def main():
     elif args.command == "terrain-grid":
         from .io import write_geographic_grid
         print(write_geographic_grid(args.bounds,args.spacing,args.dem,args.geoid,args.output,args.mic_height))
+    elif args.command == "app":
+        from .desktop import main as desktop_main
+        return desktop_main()
     elif args.command in ("locate", "example"):
         from .intake import locate_recording
         interactive = not args.json and sys.stdout.isatty()
@@ -179,7 +185,8 @@ def main():
         try:
             if args.command == "example":
                 from .example import example_inputs
-                options.update(example_inputs(args.output), output=args.output / "result")
+                options.update(example_inputs(args.output, showcase=options.pop("showcase")),
+                               output=args.output / "result")
             result = locate_recording(**options, progress=progress if interactive and sys.stderr.isatty() else None)
         except (OSError, ValueError) as error:
             parser.error(str(error))

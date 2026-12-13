@@ -27,6 +27,18 @@ class GuardedCorroborationTests(unittest.TestCase):
             train, blocks = split_trace(q, field=True)
             self.assertTrue(len(blocks) < 3 or len(train) < 32)
 
+    def test_local_pitch_bias_requires_a_weaker_fit_and_repeated_errors(self):
+        from aircraft_doppler.corroboration import _biased_blocks
+
+        report = {"training_rmse_hz": .2, "audio_only_rmse_hz": .14, "training_jitter_hz": .08,
+                  "blocks": [{"signed_median_error_hz": e} for e in [.19, .03, -.02, -.01]]}
+        self.assertFalse(_biased_blocks(report))
+        report["blocks"][-1]["signed_median_error_hz"] = -.2
+        self.assertTrue(_biased_blocks(report))
+        self.assertEqual(report["fraction_within_bias_limit"], .5)
+        report["audio_only_rmse_hz"] = .19
+        self.assertFalse(_biased_blocks(report))
+
     def test_field_scatter_uses_measured_nonoverlapping_samples(self):
         t = np.arange(0, 4.01, .25)
         block = np.column_stack((t, 118.-2*t))

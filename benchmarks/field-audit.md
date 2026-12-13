@@ -1,6 +1,6 @@
 # How often does a real recording give a location?
 
-We chose 20 half-hour recordings with two or more aircraft passing nearby. **The current solver (v9) returned four locations in each setting.** With weather, the errors ranged from 39 to 208 m. It withheld every location near an airport. A result can still be wrong if a similar plane takes the place of a missing flight.
+Version 0.8.0 (solver v10) returned **three locations in 20 half-hour outdoor recordings** using still air and four with weather. The closest estimate on the [separate phone test](#which-phone-recordings-give-a-point) was 8.3 m from the reference. Some inputs had no usable flight history. Others gave two clear pitch traces but no reliable position.
 
 ## Twenty outdoor stations
 
@@ -11,8 +11,10 @@ We chose 20 half-hour recordings with two or more aircraft passing nearby. **The
 | v3, with weather | 10/20 | 4/20 | 39, 63, 116, 219 m | 0 |
 | v9, default | 11/20 | 4/20 | 113, 130, 154, 201 m | 0 |
 | v9, with weather | 11/20 | 4/20 | 39, 63, 117, 208 m | 0 |
+| v10, default | 11/20 | 3/20 | 113, 154, 202 m | 0 |
+| v10, with weather | 11/20 | 4/20 | 39, 63, 117, 213 m | 0 |
 
-All returned estimates came from the 14 stations farther than 10 km from a medium or large airport. Of the six closer stations, two produced multiple pitch traces in v3 and three in v9. None gave a location. The distance to the nearest [OurAirports](https://ourairports.com/data/) airport reference point is a rough measure of traffic. The small sample cannot establish an airport success rate.
+All returned estimates came from the 14 stations farther than 10 km from a medium or large airport. Of the six closer stations, two produced multiple pitch traces in v3 and three in v9 and v10. None gave a location. The distance to the nearest [OurAirports](https://ourairports.com/data/) airport reference point is a rough measure of traffic. The small sample cannot establish an airport success rate.
 
 With v3 we swapped recordings between stations, then ran a separate test shifting each search two hours later. Both weather settings gave zero locations in 40 mismatches each. No search timed out. We scored only the returned recorder positions. The individual aircraft identities and true clock offsets were unknown.
 
@@ -28,6 +30,25 @@ We shuffled 38 stations using pandas seed 990811. The first 18 were available fo
 Each run used a 10 km square with the center shifted independently by up to 4 km per axis (NumPy seed 91017), the estimated ellipsoid height at that center rounded to 10 m, and ±80 seconds around the device timestamp. We scored horizontal distance to the published position after inference. We used a 120-second search budget, one worker for the original and four for v3. Regional reports were saved locally and the older format omitted motion columns. Timeouts depend on the machine.
 
 The [first field update](https://github.com/KhyBolt/aircraft-doppler/tree/5058c89) and [v3](https://github.com/KhyBolt/aircraft-doppler/tree/38f0619) returned the same held-out locations. The extra v4 checks can only withhold a previously accepted point. We reran the successful inputs and verified the same positions and flight choices. These recordings also informed v9. Its figures above are repeat measurements on the original 20 sites. On the other 18 development sites, v9 found two or more traces at ten sites and gave one location in still air (212 m error) and two with weather (75 and 217 m). None of the four sites near airports gave a location.
+
+</details>
+
+V10 used the same flight files for this comparison. On the 18 development sites it found at least two traces at ten sites and returned two positions in each setting (52 and 212 m in still air, 74 and 217 m with weather).
+
+## Ten more outdoor sites
+
+We chose ten new sites from the same public recordings before scoring v9. All ten continuous recordings yielded at least two traces. Only one gave a location with v9, a 375 m miss using weather. On the same flight files v10 withheld that point, giving zero estimates with or without weather.
+
+We also took two four-minute excerpts per site. Eight pairs produced two traces. Neither version gave a point on the excerpts, on the same excerpts with a 31-second timing error, or when we swapped both excerpts with those from the next site. No run timed out.
+
+Two **follow-up checks** succeeded after we examined the failures. With updated height rounding in the flight downloader, one continuous recording gave a point 107 m from the reference using still air. At a different site the clock offset fell outside ±80 s. With a ±120 s search and weather the estimate was 80 m away. Both repeated from fresh downloads and saved tracks. These checks used different settings selected after seeing the original results.
+
+<details>
+<summary>Selection and scoring</summary>
+
+We required two distinct piston or turboprop aircraft in the first two hours of a continuous recording. Both had to be at least two minutes from the ends, 250 s or more apart, within 3.5 km of the recorder and over 250 m above it, with speeds of 40–140 m/s. Each needed five or more reports with no gap over 20 s. We required an absolute sine of at least 0.34 for the difference between the courses.
+
+We took the earliest qualifying second pass, breaking ties by the shorter maximum slant distance, plus two minutes either side of the pair. We offset the center by up to 4 km per axis (seed 1300608), used a 10 km square, estimated terrain height and allowed 240 seconds per search. Two sites were near airports. Published positions were used for selection and scoring. The audible aircraft may differ from the ones used to choose the recordings.
 
 </details>
 
@@ -131,9 +152,15 @@ Two clear traces still need two matching flight paths. With v7, the detector fou
 | [v6](https://github.com/KhyBolt/aircraft-doppler/tree/7a4e9ff), default | 8 | 5 | 105 m | 306 m |
 | v7, default | 13 | 8 | 110 m | 306 m |
 | v9, default | 14 | 8 | 130 m | 393 m |
+| v10, default | 12 | 8 | 105 m | 313 m |
 | v6, with weather | 14 | 11 | 85 m | 365 m |
 | v7, with weather | 19 | 14 | 101 m | 365 m |
 | v9, with weather | 19 | 14 | 100 m | 197 m |
+| v10, with weather | 19 | 16 | 74 m | 167 m |
+
+V10 found both pitch traces in 46 pairs. All 31 estimates across the two settings matched the study flights. The four large improvements with weather all shared **one recording**. In still air the solver withheld two earlier locations, one 6 m from the published phone position and one 393 m away. With a five-second error between starts, it returned two locations in still air and three with weather. The worst errors were 358 m and 317 m respectively.
+
+The [portfolio example](https://khybolt.github.io/doppler/) is the best default run from this comparison. We chose the May 16 pair after measuring all 53 pairs. The search used a 10 km square, ±80 seconds around the first file's timestamp, the original gap of 2,488.596 seconds, a fixed 90 m ellipsoid height and still air. A fresh download yielded 275 flight segments and the same 8.3 m horizontal separation. Both selected flights matched the study paths. Only the finished example map uses the published reference point.
 
 V9 detected both traces in 46 pairs. All 33 estimates across the two settings matched the study flights. The extra answer in still air missed by 393 m, increasing the median and worst errors. With weather the worst error fell to 197 m. These recordings informed development, so the results describe this specific set.
 

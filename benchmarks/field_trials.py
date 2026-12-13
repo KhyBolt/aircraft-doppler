@@ -32,7 +32,9 @@ VARIABLE_PASSES = ("ramp", "mild", "rampwind", "accelerate", "noisy")
 VARIABLE_CONTROLS = ("lost", "splice", "broken", "decoys")
 REPORT_PASSES = ("tone", "overtone", "turn", "wind", "turnwind", "traffic", "late", "turnlate")
 REPORT_CONTROLS = ("missing", "clock", "substitute")
-POSITIVE_CASES = set(PASSES + VARIABLE_PASSES + REPORT_PASSES)
+ENGINE_PASSES = ("cruise", "cruise_turn", "power", "power_turn")
+ENGINE_CONTROLS = ("cruise_edit", "cruise_substitute", "power_edit", "power_substitute")
+POSITIVE_CASES = set(PASSES + VARIABLE_PASSES + REPORT_PASSES + ENGINE_PASSES)
 SEEDS = range(200, 220)
 
 
@@ -67,6 +69,24 @@ def _source(seed, scenario):
         slopes *= .05
     gap = rng.choice([-1, 1])*rng.uniform(8., 41.) if kind == "clock" else 0.
     return kind, slopes, gap
+
+
+def _engine_change(seed, scenario):
+    """Give each pass its own slow trend or a smooth change of power."""
+    rng = np.random.default_rng([225149, seed])
+    direction = np.sign(rng.normal(size=2))
+    slopes = rng.uniform(.0005, .005, 2)*direction
+    changes = None
+    if scenario.startswith("power"):
+        slopes = (.002, -.002)
+        changes = []
+        for _ in range(2):
+            center = rng.uniform(-25., 25.)
+            seconds = rng.uniform(2., 6.)
+            change = rng.choice((-1., 1.))*rng.uniform(.35, 2.75)
+            changes.append((center, seconds, change))
+    gap = float(rng.choice((-5., 5.))) if scenario.endswith("_edit") else 0.
+    return slopes, gap, changes
 
 
 def _pass_audio(kind, hz, emission, slope, harmonics, modulation):
@@ -173,9 +193,15 @@ def _add_reports(rows, label, stamps, points, rates, rng, late_rng):
 
 
 def render(seed, scenario, *, weather_path=None, perturb=False, gap_s=None, reports=False):
-    turning = scenario in ("turn", "turnwind", "turnlate")
+    turning = scenario in ("turn", "turnwind", "turnlate", "power_turn", "cruise_turn")
     base_kind = {"turn": "tone", "turnwind": "wind", "late": "tone", "turnlate": "tone"}
-    kind, slopes, gap = _source(seed, base_kind.get(scenario, scenario))
+    changes = None
+    if scenario in ENGINE_PASSES + ENGINE_CONTROLS:
+        kind = "tone"
+        slopes, gap, changes = _engine_change(seed, scenario)
+    else:
+        kind, slopes, gap = _source(seed, base_kind.get(scenario, scenario))
+    substitute = kind == "substitute" or scenario.endswith("_substitute")
     extra = np.random.default_rng([seed, 73745])
     late_rng = None
     if scenario in ("late", "turnlate"):
@@ -202,7 +228,8 @@ def render(seed, scenario, *, weather_path=None, perturb=False, gap_s=None, repo
         profile = _weather_profile(c, wind, seed+550055 if perturb else None)
         weather_path.write_text(json.dumps(profile), encoding="utf-8")
     # Independent permutation. Aircraft order conveys no information.
-    labels = iter(np.random.default_rng(seed+1000).permutation(2*count+2))
+    codes = np.random.default_rng(seed+1000).permutation(2*count+2)
+    labels = iter(codes)
     expected, tracks = [], []
     for i, center in enumerate((52., 180.)):
         angle += i*rng.uniform(.7, 2.4)
@@ -236,6 +263,10 @@ def render(seed, scenario, *, weather_path=None, perturb=False, gap_s=None, repo
                     harmonics = kind in ("overtone", "traffic") or (
                         i == 1 and (kind == "wind" or (variable and seed % 2 == 1)))
                     modulation = .65*np.sin(u/8.+seed) if scenario == "accelerate" else 0.
+                    if changes is not None:
+                        # Integrating a sigmoid in emission time keeps phase continuous.
+                        center_s, seconds, change = changes[i]
+                        modulation = change*seconds*np.logaddexp(0., (u-center_s)/seconds)
                     audio[active] += _pass_audio(kind, hz, u, slopes[i], harmonics, modulation)
             stamps = center+np.arange(-72., 73., rng.integers(3, 10))
             points = _path(stamps, mid, base, velocity, acceleration, omega)
@@ -246,14 +277,16 @@ def render(seed, scenario, *, weather_path=None, perturb=False, gap_s=None, repo
                 plus = _path(stamps+.01, mid, base, velocity, acceleration, omega)
                 minus = _path(stamps-.01, mid, base, velocity, acceleration, omega)
                 rates = (plus-minus)/.02
-                if kind == "substitute" and i == 1 and not j:
+                if substitute and i == 1 and not j:
                     pos = np.column_stack((stamps, np.zeros((len(stamps), 3))))
                     _substitute(seed, pos)
                     offset = pos[:, [2, 1, 3]] * [111300., 111300., 1.]
                     points = points+offset
                     rates += (offset[-1]-offset[0])/(stamps[-1]-stamps[0])
                     stamps = pos[:, 0]
-                    label = f"F{next(labels):02d}"
+                    # Keep every unrelated flight identical in the paired engine controls.
+                    alternate = next(labels) if kind == "substitute" else codes[-1]
+                    label = f"F{alternate:02d}"
             tracks.append((label, stamps, points, rates))
             if kind == "ambiguous" and not j:
                 tracks.append((f"F{next(labels):02d}", stamps, points+[650, 420, 0], rates))
@@ -268,7 +301,7 @@ def render(seed, scenario, *, weather_path=None, perturb=False, gap_s=None, repo
         if kind not in ("tone", "overtone", "ambiguous"):
             xyz[:, :2] = np.round(xyz[:, :2], 6)
             xyz[:, 2] = 7.62*np.rint(xyz[:, 2]/7.62)
-        if kind == "substitute" and label == expected[1]:
+        if substitute and label == expected[1]:
             alternate = np.column_stack((EPOCH+times, xyz))
             _substitute(seed, alternate)
             label = f"F{next(labels):02d}"
@@ -361,6 +394,8 @@ def main():
     suite.add_argument("--variable", action="store_true", help="Extra traffic, engine changes and irregular cuts")
     suite.add_argument("--timing", action="store_true",
                        help="Replay each recording with 0, 5, 10, 20 and 40 s of second-pass timing error")
+    suite.add_argument("--engine", action="store_true",
+                       help="Independent engine trends, power changes, five-second edits and similar flights")
     suite.add_argument("--substitute", action="store_true",
                         help="Test a missing flight replaced by a similar trajectory, using --seeds")
     parser.add_argument("--reports", action="store_true",
@@ -386,6 +421,8 @@ def main():
     else:
         if args.variable:
             kinds = VARIABLE_PASSES + VARIABLE_CONTROLS
+        elif args.engine:
+            kinds = ENGINE_PASSES + ENGINE_CONTROLS
         elif args.substitute:
             kinds = ("substitute",)
         elif args.weather:

@@ -127,6 +127,32 @@ We used seeds 7100–7199 for development. We started a first v9 run on 8000–8
 python -m benchmarks.field_trials --reports --seeds 8000 8200 --jobs 4 --output runs/noisy-reports.csv
 ```
 
+## What happens when engine pitch changes?
+
+A plane can change pitch because it is moving, because the engine speed changes, or both. V10 allows a gradual trend over a long pass. It fits that trend on the training frames, keeps the same flight identities, then checks the prediction on reserved blocks. A separate test asks whether a change in engine power or a different time between passes also explains the recording. Those tests can veto a location.
+
+V10 also fits a steady turn to nearby position and velocity reports when the motion supports it. When a flight reports height in steps, the downloader checks the recent spacing before allowing 25 ft or 100 ft of rounding in a gap. It still checks movement at both ends and splits gaps over 20 seconds.
+
+**In 400 simulated pairs with gradual engine changes, v10 returned 150 locations.** All 150 used both correct flights and landed within 150 m. When both engines changed power, the solver still found two traces in every pair but withheld all 400 locations.
+
+| Scenario | Pairs | Locations | Median error when answered | Largest error |
+| --- | ---: | ---: | ---: | ---: |
+| Gradual pitch changes | 200 | 58 | 17 m | 102 m |
+| Gradual pitch changes during a turn | 200 | 92 | 13 m | 100 m |
+| Power changes, straight or turning | 400 | 0 | — | — |
+| Five-second edit | 400 | 0 | — | — |
+| Similar flight replacing one missing flight | 400 | 1 | 556 m | 556 m |
+
+**One wrong match survived.** In seed 8751 with gradual changes, a similar flight took the place of the real second flight. The solver matched the wrong plane and placed the recorder 556 m away. A good pitch fit on reserved audio can still agree with incomplete flight history.
+
+[All 1,600 trials](../evidence/engine-v10.csv) used the same 200 seeds across eight scenarios. Each generated WAV went through audio detection, tracking and position estimation with noisy velocity and position reports. We used the failures on seeds 8629 and 8696 during development. Treat this as a regression test. For recorded sound see [the field measurements](field-audit.md).
+
+The generator varies the pitch independently on each pass by 0.0005–0.005 Hz/s in either direction. The power trials instead add smooth steps of 0.35–2.75 Hz. The edit trials change the gap by five seconds in either direction. Run these checks with a new output filename.
+
+```sh
+python -m benchmarks.field_trials --reports --engine --seeds 8600 8800 --jobs 4 --output runs/engine.csv
+```
+
 ## Repeat the tests
 
 Use the matching solver revision. The upper seed is excluded. The two weather runs use generated JSON files and work offline.

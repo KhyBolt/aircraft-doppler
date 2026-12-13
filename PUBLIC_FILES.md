@@ -14,6 +14,7 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - aircraft_doppler/cli.py
 - aircraft_doppler/corroboration.py
 - aircraft_doppler/demo.py
+- aircraft_doppler/desktop.py
 - aircraft_doppler/detection.py
 - aircraft_doppler/egm2008.npy
 - aircraft_doppler/elevation.py
@@ -63,6 +64,7 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - evidence/detected_events.json
 - evidence/eclipse-505/registered-grid-500m.csv
 - evidence/eclipse-505/summary.json
+- evidence/engine-v10.csv
 - evidence/field-expanded-v2.csv
 - evidence/field-expanded-v3.csv
 - evidence/field-independent-v4.csv
@@ -101,6 +103,7 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - requirements-verified.txt
 - tests/test_archive.py
 - tests/test_corroboration.py
+- tests/test_desktop.py
 - tests/test_elevation.py
 - tests/test_example.py
 - tests/test_field_audio.py

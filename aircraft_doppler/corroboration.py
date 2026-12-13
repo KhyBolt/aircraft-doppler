@@ -84,7 +84,24 @@ def training_jitter_hz(times, residuals, window_s):
     return float(1.4826*np.median(abs(diff-np.median(diff)))/np.sqrt(2))
 
 
-def _free_path_better(details, reference, training, blocks, sound_speed):
+def _biased_blocks(details):
+    """Look for reserved sections where a less convincing track misses consistently."""
+    model = details["training_rmse_hz"]**2
+    free = details["audio_only_rmse_hz"]**2
+    scatter = max(PITCH_FLOOR_HZ, details["training_jitter_hz"])
+    if model <= scatter**2 or free >= ALTERNATIVE_LOSS_RATIO * model:
+        return False
+    # Training already favors the simple path. Independent sections must
+    # agree in pitch, even when large errors of opposite signs average out.
+    blocks = details["blocks"]
+    limit = 2 * scatter
+    passed = sum(abs(b["signed_median_error_hz"]) <= limit for b in blocks)
+    details["signed_bias_limit_hz"] = limit
+    details["fraction_within_bias_limit"] = passed / len(blocks)
+    return details["fraction_within_bias_limit"] < MIN_PASS_FRACTION
+
+
+def _free_path_better(details, reference, training, blocks, sound_speed, residuals):
     """Challenge a track against a straight flight fitted without the catalogue."""
     t, hz = np.vstack(blocks).T
     predicted = ideal_received_frequency(
@@ -94,28 +111,45 @@ def _free_path_better(details, reference, training, blocks, sound_speed):
     actual = np.square([details["training_rmse_hz"], details["heldout_rmse_hz"]])
     # Require a substantial gain in both splits. Weight the two tests
     # equally and allow for the scatter in two noisy pitch measurements.
-    margin = max(PITCH_FLOOR_HZ**2, 2*details["training_jitter_hz"]**2)
+    margin = max(PITCH_FLOOR_HZ**2 / 2., 2*details["training_jitter_hz"]**2)
     gain = float(np.mean(actual-simple))
     details.update(audio_only_heldout_rmse_hz=float(np.sqrt(simple[1])),
                    audio_only_gain_hz2=gain, audio_only_margin_hz2=margin)
     if gain > margin and np.all(simple < ALTERNATIVE_LOSS_RATIO*actual):
         return True
 
-    # A changing speed gives the challenger one more free parameter.
-    # Require a substantial gain on the reserved audio. A smaller training
-    # gain counts only if the independent improvement clears both noise
-    # variances. A candidate never gets credit for fitting the held data.
+    # Fit acceleration robustly at the measured training scatter.
+    # A candidate never gets credit for fitting held data.
     resolution = max(PITCH_FLOOR_HZ**2, details["training_jitter_hz"]**2)
     if np.mean(actual) <= resolution:
         return False
-    alternative = fit_changing_speed(training, t, reference, sound_speed)
+    alternative = fit_changing_speed(training, np.r_[training[:, 0], t], reference,
+                                      sound_speed, scale_hz=np.sqrt(resolution))
     if alternative is None:
         return False
-    change, fitted, prediction = alternative
+    change, fitted, all_predictions = alternative
+    train_prediction, prediction = np.split(all_predictions, [len(training)])
     reserved = float(np.mean((hz-prediction)**2))
     details["changing_speed"] = {"acceleration_mps2": change, "training_mse_hz2": fitted,
                                  "heldout_mse_hz2": reserved}
     changing = np.array([fitted, reserved])
+
+    # A few bad peaks can mask a mismatch over the rest of the pass.
+    # Repeat the comparison with each error capped at three jitter scales.
+    def bounded(errors):
+        return np.array([np.minimum(np.square(e), MAX_NOISE_MULTIPLIER**2 * resolution).mean() for e in errors])
+
+    clipped = bounded(residuals)
+    limited = bounded((training[:, 1] - train_prediction, hz - prediction))
+    gains = clipped - limited
+    details["changing_speed"]["bounded_gain_hz2"] = gains.tolist()
+    # Capping makes this comparison sensitive to small, persistent
+    # mismatches. Above the resolution floor, budget the extra scatter
+    # of both measurements, as in the straight-path comparison.
+    extra = resolution - PITCH_FLOOR_HZ**2
+    threshold = max(.5 * resolution, 2 * extra)
+    if reserved < actual[1] and gains.mean() > threshold and np.all(gains > .25*resolution):
+        return True
     if np.mean(actual-changing) > resolution and np.all(2*changing < actual):
         return True
     return (fitted < ALTERNATIVE_LOSS_RATIO * actual[0] and 2*reserved < actual[1]
@@ -195,7 +229,10 @@ def check_locked_hypothesis(winner, tracks, train, held, sound_speed, bin_spacin
                 details["heldout_rmse_hz"] = float(np.sqrt(np.mean(np.square(errors))))
                 if details["heldout_rmse_hz"] > pitch_limit:
                     reasons.append(f"Event {i} exceeds the absolute RMSE limit on withheld audio")
-                if window_s is not None and _free_path_better(details, reference, training, blocks, sound_speed):
+                if window_s is not None and _biased_blocks(details):
+                    reasons.append(f"Event {i} has a weaker audio fit and sustained errors on withheld blocks")
+                if window_s is not None and _free_path_better(
+                        details, reference, training, blocks, sound_speed, (hz-predicted, errors)):
                     reasons.append(f"Event {i} fits a free path better on both fitted and withheld audio")
         if fraction < MIN_PASS_FRACTION:
             reasons.append(f"Event {i} failed locked predictions on withheld audio ({fraction:.0%} blocks passed)")

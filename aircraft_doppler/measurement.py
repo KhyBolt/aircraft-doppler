@@ -38,7 +38,7 @@ def fit_ideal_trace(times, frequencies, initial, c=343.0):
     return result
 
 
-def fit_changing_speed(training, predict_at, reference, c):
+def fit_changing_speed(training, predict_at, reference, c, *, scale_hz=.5):
     """Check a straight flight whose speed changes by up to 0.3 m/s each second.
 
     Fit the training sound only. The extra parameter is for challenging
@@ -71,7 +71,7 @@ def fit_changing_speed(training, predict_at, reference, c):
         return value-hz if value is not None else np.full(len(t), 1.e4)
 
     bounds = ([1., 10., 1., t[0]-120., -.3], [.95*c, 50000., 10000., t[-1]+120., .3])
-    fit = least_squares(residual, [*start, 0.], bounds=bounds, loss="soft_l1", f_scale=.5,
+    fit = least_squares(residual, [*start, 0.], bounds=bounds, loss="soft_l1", f_scale=scale_hz,
                         x_scale="jac", max_nfev=60)
     if not fit.success:
         return None

@@ -1,4 +1,4 @@
-"""Bounded acquisition of the two public Livermore example recordings."""
+"""Bounded downloads of public Livermore phone recordings."""
 from http.client import HTTPException
 import io
 from pathlib import Path, PurePosixPath
@@ -26,6 +26,20 @@ CLIPS = (
         "N86LP_R01_2026-05-17T22-20-09.578Z.wav",
         "a19c78d9d147a6e8b4b2c495bd344787363875ea411e3af21b59490517832495",
         5_493_505,
+    ),
+)
+
+
+SHOWCASE = (
+    (
+        "N3012N_R40_2026-05-16T16-38-18.331Z.wav",
+        "70dc6c4edc47d56c85c8d24ae6ac34a640bfaa5bbf23a908f2dd2244d7534e06",
+        3_832_592,
+    ),
+    (
+        "N7RR_R30_2026-05-16T17-19-46.927Z.wav",
+        "7b34ab4933a7c4193f9e668d42fa4d7cb94a0b754b25eb84ebddbca227419b7a",
+        5_232_477,
     ),
 )
 
@@ -118,13 +132,20 @@ def verify(path, expected_sha256, expected_frames):
     }
 
 
-def stage(output):
+def stage(output, *, clips=None):
     output.mkdir(parents=True, exist_ok=True)
-    missing = [clip for clip in CLIPS if not (output / clip[0]).is_file()]
+    missing = []
+    if clips is None:
+        clips = CLIPS
+    for name, digest, frames in clips:
+        if (output / name).is_file():
+            verify(output / name, digest, frames)
+        else:
+            missing.append((name, digest, frames))
     if not missing:
         return 0
 
-    if sys.stderr.isatty():
+    if sys.stderr and sys.stderr.isatty():
         print("Downloading the example audio from Zenodo and checking its SHA-256 hashes…",
               file=sys.stderr, flush=True)
     archive_file = RangeFile(ARCHIVE, TRANSFER_LIMIT)
@@ -150,8 +171,9 @@ def stage(output):
     return archive_file.fetched
 
 
-def example_inputs(folder):
+def example_inputs(folder, *, showcase=False):
     """Download and verify the public audio. Flight data uses the ordinary locator."""
+    clips = SHOWCASE if showcase else CLIPS
     if folder.exists() and any(folder.iterdir()):
         raise ValueError("Choose a new or empty directory for the example")
     folder.mkdir(parents=True, exist_ok=True)
@@ -159,7 +181,7 @@ def example_inputs(folder):
     with tempfile.TemporaryDirectory(dir=folder) as working:
         staged = Path(working) / "audio"
         try:
-            stage(staged)
+            stage(staged, clips=clips)
         except (BadZipFile, EOFError, HTTPException, wave.Error) as error:
             raise ValueError("Unable to read the published audio archive. Retry the example download.") from error
         (staged / "SOURCE.txt").write_text(
@@ -168,6 +190,10 @@ def example_inputs(folder):
             "Unmodified WAV files. CC BY 4.0, https://creativecommons.org/licenses/by/4.0/\n",
             encoding="utf-8")
         staged.rename(audio)
-    return dict(audio=audio / CLIPS[0][0], second_audio=audio / CLIPS[1][0],
-                start_utc="2026-05-17T22:03:02.336Z", second_start_utc="2026-05-17T22:20:09.578Z",
-                area_center=(37.693388889, -121.820361111, 90.), tracks=None, save_tracks=True)
+    options = dict(audio=audio / clips[0][0], second_audio=audio / clips[1][0],
+                   area_center=(37.693388889, -121.820361111, 90.), tracks=None, save_tracks=True)
+    if showcase:
+        # The published phone point is only drawn on the finished map.
+        return dict(options, start_utc="2026-05-16T16:38:18.331Z", second_start_utc="2026-05-16T17:19:46.927Z",
+                    published_reference=(37.663202, -121.781868))
+    return dict(options, start_utc="2026-05-17T22:03:02.336Z", second_start_utc="2026-05-17T22:20:09.578Z")

@@ -242,20 +242,23 @@ def _velocity(motion):
 
 
 def _height_resolution(previous, height):
-    """Recognize a local staircase in reported geometric heights.
+    """Allow one measured height increment for rounding both ends.
 
-    Some tracks repeatedly jump in 100 ft increments. Rounding both ends
-    of a displacement can change it by one full step. Require two such
-    changes in the four preceding reports and the same grid at the far end.
+    Fine steps are visible in many tracks. Require a recent 25 ft change
+    on that grid. For the much larger 100 ft allowance, require two such
+    changes and no finer increments anywhere in the window.
     """
     if len(previous) != 4:
         return 0.
-    step = 100*.3048
-    levels = [(h-height)/step for h in previous]
-    if any(abs(h-round(h)) > 1.e-6 for h in levels):
-        return 0.
-    changes = sum(abs(round(a)-round(b)) == 1 for a, b in zip(levels, levels[1:]))
-    return step if changes >= 2 else 0.
+    for feet, required in ((100, 2), (25, 1)):
+        step = feet*.3048
+        levels = [(h-height)/step for h in previous]
+        if any(abs(h-round(h)) > 1.e-6 for h in levels):
+            continue
+        changes = sum(abs(round(a)-round(b)) == 1 for a, b in zip(levels, levels[1:]))
+        if changes >= required:
+            return step
+    return 0.
 
 
 def _steady_interval(first, second, heights=()) -> bool:

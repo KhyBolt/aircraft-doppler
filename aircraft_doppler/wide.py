@@ -21,10 +21,12 @@ from .matching import (
     STAGES, TRACE_RMSE_LIMIT_HZ, BudgetExceeded, Profile, _deadline_check, _score_batch,
 )
 from .search import _time_offsets
-from .stability import (SPLIT_CLOCK_STARTS, STARTS_PER_ASSIGNMENT,
-                        check_stability, fit_pair, survey_modes)
+from .stability import (DRIFT_PENALTY_S, MAX_DRIFT_HZ_S, MIN_DRIFT_SPAN_S, SPLIT_CLOCK_STARTS,
+                        STARTS_PER_ASSIGNMENT, TIMING_SHIFT_M,
+                        check_stability, fit_pair, refine_pitch, survey_modes)
 
 PROFILE = "synthetic-wide-v2"
+CLOCK_BOUND_REASON = "Best clock offset reaches the global uncertainty bound"
 EDGE_M = 5000
 SURVEY_M = 500
 # In a 100 Hz tone, the historical 0.85 Hz error budget corresponds
@@ -245,7 +247,7 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
               "inputs_sha256":{k:_sha256(v) for k,v in paths.items()}}
     field = field_detection or second_audio_path is not None
     if field:
-        report.update(profile="field-wide-v9", settings={
+        report.update(profile="field-wide-v10", settings={
             **{k: v for k, v in settings.items() if not k.startswith("clock_local_")},
             "clock_global_step_s": LOCAL_STEP_S,
             "clock_global_offsets": round(2 * clock_half_s / LOCAL_STEP_S) + 1,
@@ -253,6 +255,9 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
                                    "continuous_starts_per_assignment": STARTS_PER_ASSIGNMENT,
                                    "survey_margin_hz2": STAGES[0][3], "refine_margin_hz2": STAGES[-1][3]}],
             "split_clock_starts": SPLIT_CLOCK_STARTS,
+            "minimum_timing_shift_m": TIMING_SHIFT_M,
+            "source_drift": {"max_hz_per_s": MAX_DRIFT_HZ_S, "penalty_s": DRIFT_PENALTY_S,
+                             "min_trace_s": MIN_DRIFT_SPAN_S, "max_position_shift_m": MAX_SPAN_M/2},
             "max_field_events": MAX_FIELD_EVENTS,
             "split_loss_ratio": ALTERNATIVE_LOSS_RATIO,
             "stft": FIELD_STFT,
@@ -453,9 +458,19 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
     pair_gap = float(identities.iloc[1].loss_hz2-win.loss_hz2) if len(identities) > 1 else None
     pair_ambiguous = pair_gap is not None and pair_gap < PAIR_MSE_GAP_HZ2
     clock_edge = abs(win.clock_offset_s) >= clock_half_s
+    verification_profile = scorer
+    original = None
     if field and complete and not (edge or span_too_wide or clock_edge or pair_ambiguous):
         try:
             win = fit_pair(scorer, selected, win, edge_m)
+            if hardened:
+                drift = refine_pitch(scorer, selected, win, held_blocks, edge_m)
+                if drift is not None:
+                    original = scorer, held_blocks, win
+                    win, use_traces, held_blocks, audio_audit["source_drift"] = drift
+                    verification_profile = Profile(
+                        tracks, events, deadline, trace_override=use_traces,
+                        clock_half_s=clock_half_s, field=True, atmosphere=atmosphere)
         except BudgetExceeded as error:
             report.update(status="timed_out", abstention_reasons=[str(error)],
                           audit=dict(scorer.audit), best_fit_diagnostic=_best_fit(table, 2))
@@ -481,7 +496,7 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
     if not complete and not edge:
         reasons.append("Near-best sampled points lack a complete final neighborhood")
     if clock_edge:
-        reasons.append("Best clock offset reaches the global uncertainty bound")
+        reasons.append(CLOCK_BOUND_REASON)
     report.update({"audit":dict(scorer.audit),
                    "best_fit_diagnostic":_best_fit(win.to_frame().T, 2),
                    ("retained_pair_count" if field else "number_of_feasible_pairs"):len(by_pair),
@@ -503,7 +518,8 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
         if field and not reasons:
             try:
                 report["stability"], conflicts = check_stability(
-                    scorer, selected, win, same_audio, [held_blocks[i] for i in selected], candidates, edge_m, modes)
+                    verification_profile, selected, win, same_audio, [held_blocks[i] for i in selected],
+                    candidates, edge_m, modes, original=original)
                 reasons.extend(conflicts)
                 _deadline_check(deadline)
             except BudgetExceeded as error:

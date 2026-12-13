@@ -63,6 +63,29 @@ class ExampleTests(unittest.TestCase):
         self.assertEqual(example.stage(audio), 0)
         self.requests.assert_not_called()
 
+    def test_showcase_selects_its_own_recordings_and_map_reference(self):
+        clips = [(name, digest, frames) for name, (_, digest, frames) in
+                 zip((entry[0] for entry in example.SHOWCASE), self.clips)]
+        stream = BytesIO()
+        with ZipFile(stream, "w") as archive:
+            for name, _, frames in clips:
+                archive.writestr(name, recording(frames))
+        self.payload = stream.getvalue()
+        with patch.object(example, "SHOWCASE", clips), patch.object(example, "ARCHIVE_BYTES", len(self.payload)):
+            options = example.example_inputs(self.output, showcase=True)
+        self.assertEqual(options["audio"].name, example.SHOWCASE[0][0])
+        self.assertEqual(options["second_audio"].name, example.SHOWCASE[1][0])
+        self.assertEqual(options["start_utc"], "2026-05-16T16:38:18.331Z")
+        self.assertEqual(options["second_start_utc"], "2026-05-16T17:19:46.927Z")
+        self.assertEqual(options["published_reference"], (37.663202, -121.781868))
+        self.assertIsNone(options["tracks"])
+
+    def test_existing_downloads_are_checked_before_reuse(self):
+        example.stage(self.output)
+        (self.output / self.clips[0][0]).write_bytes(b"truncated")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            example.stage(self.output)
+
     def test_corrupt_second_wav_leaves_directory_ready_for_retry(self):
         name, digest, frames = self.clips[1]
         self.clips[1] = (name, "0" * 64, frames)
