@@ -102,8 +102,9 @@ def _free_path_better(details, reference, training, blocks, sound_speed):
         return True
 
     # A changing speed gives the challenger one more free parameter.
-    # Require it to halve the squared error on *each* split and account
-    # for at least one noise variance beyond the measurement floor.
+    # Require a substantial gain on the reserved audio. A smaller training
+    # gain counts only if the independent improvement clears both noise
+    # variances. A candidate never gets credit for fitting the held data.
     resolution = max(PITCH_FLOOR_HZ**2, details["training_jitter_hz"]**2)
     if np.mean(actual) <= resolution:
         return False
@@ -115,7 +116,10 @@ def _free_path_better(details, reference, training, blocks, sound_speed):
     details["changing_speed"] = {"acceleration_mps2": change, "training_mse_hz2": fitted,
                                  "heldout_mse_hz2": reserved}
     changing = np.array([fitted, reserved])
-    return np.mean(actual-changing) > resolution and np.all(2*changing < actual)
+    if np.mean(actual-changing) > resolution and np.all(2*changing < actual):
+        return True
+    return (fitted < ALTERNATIVE_LOSS_RATIO * actual[0] and 2*reserved < actual[1]
+            and actual[1] - reserved > margin)
 
 
 def check_locked_hypothesis(winner, tracks, train, held, sound_speed, bin_spacing, *,

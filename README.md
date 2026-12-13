@@ -2,7 +2,7 @@
 
 Where was a recording made? If the microphone stayed in one spot and caught two aircraft flying past, the change in pitch can help narrow it down. Give the tool a rough area and start time. It finds the flyovers in the audio and downloads nearby flight history automatically.
 
-**This is an experiment.** In a [test on 20 new outdoor recordings](benchmarks/field-audit.md), the solver returned three locations with default settings and four with weather. Those four were 39–219 m from the published points. All six recordings near airports went unanswered. [Similar flights and incorrect timing](benchmarks/flight-checks.md) can still put a location kilometres away.
+**This is an experiment.** In a [repeat test on 20 outdoor recordings](benchmarks/field-audit.md), the solver returned four locations with default settings and four with weather. With weather, those locations were 39–208 m from the published points. All six recordings near airports went unanswered. [Similar flights and incorrect timing](benchmarks/flight-checks.md) can still put a location kilometres away.
 
 ## Install
 
@@ -37,7 +37,7 @@ python -m aircraft_doppler example --weather auto --output runs/phone
 
 Open **`runs/phone/result/result-map.html`**. This command downloads and checks two [original phone recordings](benchmarks/livermore-inputs.md) from Zenodo, then runs the normal search in a 10 km square with ±80 seconds of clock uncertainty. The WAVs and their credits go in `runs/phone/audio`. The map, flight history, weather and checks go in `runs/phone/result`.
 
-We got a point about 67 m from the [study phone](https://khybolt.github.io/doppler/#livermore) using two pitch traces and 145 flight segments. The public data can change. Omit `--weather auto` to skip the noncommercial Open-Meteo request. Our still-air result was 306 m away.
+We got a point about 74 m from the [study phone](https://khybolt.github.io/doppler/#livermore) using two pitch traces and 145 flight segments. The public data can change. Omit `--weather auto` to skip the noncommercial Open-Meteo request. Our still-air result was 313 m away.
 
 <details>
 <summary>Replay the example offline</summary>

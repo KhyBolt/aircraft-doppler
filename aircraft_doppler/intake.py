@@ -9,13 +9,12 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 
 import numpy as np
-from scipy.interpolate import make_smoothing_spline
-from scipy.linalg import solveh_banded
 
 from . import __version__
 from .archive import ArchiveError, ArchiveTimeout, fetch_regional_tracks
 from .elevation import fetch_height
 from .io import load_tracks
+from .motion import fit_positions
 from .physics import geodetic_to_ecef
 from .result_map import diagnostic_candidate, read_scored_grids, write_evaluated_grid, write_result_map
 from .weather import fetch_weather
@@ -35,37 +34,6 @@ def _unrecorded_interval(epoch, first_duration, clip_gap, clock_radius):
     start = epoch + first_duration + padding
     end = epoch + clip_gap - padding
     return (start, end) if end > start else None
-
-
-def _adjust_positions(times, points, velocities):
-    """Blend positions and measured displacement without filling gaps.
-
-    For each reliable interval, penalize (x[i+1]-x[i])/dt differing
-    from its mean reported velocity, in addition to the squared position
-    errors. Only neighboring points interact, giving a tridiagonal solve.
-    """
-    if velocities is None:
-        return points, 0
-    dt = np.diff(times)
-    mean = .5*(velocities[1:]+velocities[:-1])
-    error = np.linalg.norm(np.diff(points, axis=0)/dt[:, None]-mean, axis=1)
-    # Weight a 1 m/s error like an 8 m position error. Reduce the influence
-    # of inconsistent telemetry above 2 m/s and ignore it entirely at 8 m/s.
-    valid = error < 8.
-    if not valid.any():
-        return points, 0
-    weight = np.where(valid, 8.**2 * 2./np.maximum(error, 2.), 0.)
-    diagonal = weight/dt**2
-    system = np.zeros((2, len(times)))
-    system[0] = 1.
-    system[0, 1:] += diagonal
-    system[0, :-1] += diagonal
-    system[1, :-1] = -diagonal
-    rhs = points.copy()
-    shift = np.nan_to_num(mean)*(weight/dt)[:, None]
-    rhs[1:] += shift
-    rhs[:-1] -= shift
-    return solveh_banded(system, rhs, lower=True), int(valid.sum())
 
 
 def _utc(value, option="--start-utc"):
@@ -246,19 +214,8 @@ def locate_recording(audio, tracks, start_utc, area_center, output, *, channel=N
             if velocity is not None:
                 digest.update(velocity.astype("<f8").tobytes())
                 velocity = velocity @ enu.T
-            points, count = _adjust_positions(times, points, velocity)
+            points, count = fit_positions(times, points, velocity)
             adjusted += count
-            # Differentiating a spline through quantized ADS-B positions
-            # amplifies metre-scale jitter into large apparent pitch changes.
-            # Regularize each segment independently, before looking at fits.
-            if len(times) >= 5:
-                # Spline penalties in s³, checked by predicting withheld
-                # reports. Coarse heights need more smoothing without rates.
-                penalties = (10.,)*3 if count else (20., 20., 75.)
-                points = np.column_stack([
-                    make_smoothing_spline(times, x, lam=penalty)(times)
-                    for x, penalty in zip(points.T, penalties, strict=True)
-                ])
             local.append(replace(track, t=times, xyz=points, observed_velocity=None))
             track_geometry[track.flight_id] = (points, track.t[0], track.t[-1])
         archive_info["velocity_supported_intervals"] = adjusted

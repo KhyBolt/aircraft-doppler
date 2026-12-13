@@ -179,7 +179,7 @@ class AudioIntakeTests(unittest.TestCase):
 
 class RecordingIntakeTests(unittest.TestCase):
     def test_velocity_aids_quantized_positions_but_cannot_replace_geometry(self):
-        from aircraft_doppler.intake import _adjust_positions
+        from aircraft_doppler.motion import _adjust_positions
 
         t = np.arange(40.)*4
         speed = np.array([70., -13., 1.])

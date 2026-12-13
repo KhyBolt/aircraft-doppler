@@ -3,7 +3,7 @@ import numpy as np
 from scipy.ndimage import gaussian_filter1d, percentile_filter
 from scipy.signal import find_peaks
 from .corroboration import MIN_HELDOUT_BLOCKS, MIN_TRAIN_OBSERVATIONS, split_trace
-from .harmonics import _ridge, field_traces
+from .harmonics import WINDOWS_S, _ridge, field_traces
 from .measurement import fit_ideal_trace
 from .search import Event
 
@@ -138,9 +138,13 @@ def select_disjoint(proposals, max_events):
     """Prefer verifiable sweeps over fragments; never count two harmonics as passes."""
     def rank(proposal):
         event, diag = proposal
-        # Break close calls in favour of simultaneous independently audible
-        # overtones, rather than a single louder spectral peak.
-        return can_verify(event), diag["audio_quality"] * (1 + diag.get("harmonic_agreement", 0.))
+        # The shorter side of a pass limits how well we can distinguish
+        # changes in slope. For regularly sampled times the sum of squared
+        # time offsets grows with duration cubed. Cap at half a short window.
+        flank = min(event.cpa_audio_s - event.window_s[0], event.window_s[1] - event.cpa_audio_s)
+        balance = max(0., min(1., flank / (WINDOWS_S[0] / 2)))
+        quality = diag["audio_quality"] * (1 + diag.get("harmonic_agreement", 0.))
+        return can_verify(event), quality*balance**3
 
     selected = []
     for event, diag in sorted(proposals, key=rank, reverse=True):

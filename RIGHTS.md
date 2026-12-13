@@ -54,6 +54,11 @@ collectors and [ARISA Lab, L.L.C.](https://doi.org/10.5281/zenodo.14888772),
 under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The additional
 tests use local excerpts and, for some short clips, contiguous minutes
 joined in the original order.
+The Chicago trials use Magaranth Rajkumar's
+[Vireo Initiative acoustic data](https://doi.org/10.5281/zenodo.21246876)
+under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). We decoded
+the original 30-second WAV files and resampled them locally for analysis.
+Those runs used Open-Meteo for approximate ground elevation.
 The study selections and search areas come from
 [AircraftWitness](https://github.com/nyu-kr/aircraftwitness). Its
 [flight-derived labels](https://github.com/nyu-kr/aircraftwitness/blob/main/NOTICE.md)

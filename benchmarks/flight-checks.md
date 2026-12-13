@@ -97,6 +97,36 @@ These settings are stress tests. Real receivers can have different errors, inclu
 python -m benchmarks.field_trials --reports --seeds 7100 7200 --jobs 4 --output runs/reports.csv
 ```
 
+## What changed with noisy flight reports in v9?
+
+**V9 returned 338 locations in 1,600 simulations with two listed flights.** It chose both correct flights every time it gave a location in that group. The median error was 16 m. Three locations missed by more than 150 m, with the largest error at 184 m.
+
+The previous version returned 65 locations. V9 kept 41 of those and added 297. Its one answer on 600 controls is a warning. When we removed a flight and put a similar one in its place, the solver accepted the wrong aircraft and returned a point 157 m away (seed 8045).
+
+| Scenario, 200 trials each | [v8](https://github.com/KhyBolt/aircraft-doppler/tree/aa18800) locations | v9 locations | v9 within 150 m with both flights correct |
+| --- | ---: | ---: | ---: |
+| Steady tone | 16 | 62 | 62 |
+| Changing overtones | 4 | 42 | 42 |
+| Turn | 43 | 68 | 68 |
+| Wind | 0 | 5 | 3 |
+| Wind and turn | 0 | 4 | 4 |
+| Wind and road noise | 0 | 5 | 4 |
+| Delayed reports | 1 | 69 | 69 |
+| Turn and delayed reports | 1 | 83 | 83 |
+| Missing flight | 0 | 0 | — |
+| Second pass shifted by 31 seconds | 0 | 0 | — |
+| Lookalike replacement | 0 | 1 | — |
+
+[All 4,400 results](../evidence/comparison-v9.csv) include abstentions. Each solver detected at least two pitch traces in 1,599 of the 1,600 positive recordings. No run timed out. These simulations reuse 200 seeds across conditions. The wind cases use still air in the solver. See [the outdoor tests](field-audit.md) for recordings made in the field.
+
+V9 estimates how far a late position report falls behind the flight. It checks the distance travelled against nearby speeds, then fits motion over nine reports where both positions and velocities agree. It also prefers pitch sweeps with enough sound on both sides of closest approach and checks more competing locations. A different clock for each pass can rule out a location when it improves predictions and leaves distant alternatives plausible.
+
+We used seeds 7100–7199 for development. We started a first v9 run on 8000–8199 before finishing a numerical correction for tiny timing differences in the older regression tests. We reran the complete set with the final code. Both versions made the same release decisions on these seeds. Use the command below in each revision with different output paths.
+
+```sh
+python -m benchmarks.field_trials --reports --seeds 8000 8200 --jobs 4 --output runs/noisy-reports.csv
+```
+
 ## Repeat the tests
 
 Use the matching solver revision. The upper seed is excluded. The two weather runs use generated JSON files and work offline.

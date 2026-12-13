@@ -136,7 +136,14 @@ def field_traces(spec: Spectrogram, sound_speed: float) -> Iterator[tuple[np.nda
         return
     dt = float(spec.t[1]-spec.t[0])
     db = 10*np.log10(np.maximum(spec.power, 1e-20))
-    temporal = db - np.median(db, axis=1, keepdims=True)
+    # Digital silence, including a muted stereo channel, carries no
+    # evidence about the surrounding sound. Keep the original time axis.
+    audible = np.max(spec.power, axis=0) > 1e-20
+    if not audible.any():
+        return
+    background = db if audible.all() else db[:, audible]
+    temporal = db - np.median(background, axis=1, keepdims=True)
+    del background
     temporal -= .85*np.median(temporal, axis=0, keepdims=True)
     prominence = np.clip(np.minimum(db - gaussian_filter1d(db, 9, axis=0), temporal), 0, 26)
     # A motor changing gears can join a genuine sweep to a louder plateau.
@@ -226,7 +233,21 @@ def _single_traces(spec, db, prominence, sound_speed):
     if len(f) < 8:
         return
     for row, center in _sweep_seeds(prominence, df, dt):
-        for start, stop in _windows(center, len(spec.t), dt):
+        spans = list(_windows(center, len(spec.t), dt))
+        # A bright part of an approach may be far from closest passage.
+        # Try earlier and later short windows only if the usual pair fails.
+        normal = len(spans)
+        width = round(WINDOWS_S[0]/dt)
+        if width < len(spec.t):
+            for offset in (width//8, width-width//8):
+                left = max(0, min(center-offset, len(spec.t)-1-width))
+                alt = left, left+width+1
+                if alt not in spans:
+                    spans.append(alt)
+        found = False
+        for j, (start, stop) in enumerate(spans):
+            if found and j >= normal:
+                break
             sl = slice(start, stop)
             evidence = np.maximum(0, prominence[:, sl]-6)
             # Force the path to contain the seed. Its reward exceeds the
@@ -239,5 +260,6 @@ def _single_traces(spec, db, prominence, sound_speed):
                 continue
             trace, diag = result
             if trace[0, 0] < spec.t[center] < trace[-1, 0]:
+                found = True
                 yield trace, {**diag, "center_audio_s": float(spec.t[center]), "seed_hz": float(f[row]),
                               "band_hz": SINGLE_BAND_HZ, "half_window_s": float((stop-start-1)*dt/2)}

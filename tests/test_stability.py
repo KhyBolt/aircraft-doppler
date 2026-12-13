@@ -42,6 +42,36 @@ def scene(clocks, slopes=(0., 0.), translation=None, source_hz=120.):
 
 
 class StabilityTests(unittest.TestCase):
+    def test_survey_keeps_starts_on_the_far_sides_of_flights(self):
+        from aircraft_doppler.stability import _survey_seeds
+
+        # The first three starts are distinct but all on one side.
+        x = np.array([0, 500, 1000, 1500, -1500, 2500])
+        starts = np.column_stack((x, np.zeros((len(x), 3))))
+        retained = [row[0] for row in _survey_seeds(starts)]
+        self.assertEqual(retained, [0, 500, 1000, -1500, 2500])
+
+    def test_sparse_report_timing_and_assignment_challenges(self):
+        from benchmarks.field_trials import timing_trial, trial
+
+        # The checked pair can fit a local minimum even when a different
+        # flight would explain the second pass after an edit.
+        for case in ((7110, "clock"), (7108, "substitute")):
+            with self.subTest(case=case):
+                row = trial(case, reports=True)
+                self.assertEqual(row["ridges"], 2)
+                self.assertEqual(row["status"], "abstained")
+        self.assertTrue(trial((7100, "turnlate"), reports=True)["within_150m_with_pair"])
+
+        # In the 5 s case two alternatives each move less than 400 m
+        # from the shared fit, but more than 400 m from one another.
+        self.assertTrue(timing_trial((7131, 0), reports=True)["within_150m_with_pair"])
+        for seed, gap in ((7131, 5), (7100, 10), (7126, 20)):
+            with self.subTest(seed=seed):
+                row = timing_trial((seed, gap), reports=True)
+                self.assertEqual(row["ridges"], 2)
+                self.assertEqual(row["status"], "abstained")
+
     def test_sharp_minimum_outside_the_coarse_loss_margin_is_not_discarded(self):
         shift = np.array([750., 250., 0.])
         profile, _, _, table = scene((2., 2.), translation=shift, source_hz=240.)

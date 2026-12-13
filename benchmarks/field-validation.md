@@ -123,8 +123,8 @@ Per-trial results are available for the [original](../evidence/field-original.cs
 
 ## What the checks do
 
-1. Track falling tones and related overtones against the surrounding sound. A long recording is analyzed in overlapping windows. The system considers up to four distinct passes.
-2. Estimate flight motion from positions, heights and consistent velocity reports. Account for sound travel time. A weather file supplies a height-dependent approximation to the mean temperature and wind along the path.
+1. Track falling tones and related overtones against the surrounding sound. The detector analyzes overlapping windows of a long recording and considers up to six distinct passes. It favors traces with both an approach and a departure.
+2. Estimate flight motion from positions, heights and consistent velocity reports. Check whether a likely late position shortens one leg and lengthens another. Use local acceleration estimates only where they agree with the measured positions and velocities. Account for sound travel time. A weather file supplies a height-dependent approximation to the mean temperature and wind along the path.
 3. Compare distinct planes at one recorder position and clock offset. Test clock offsets every eighth of a second where both tracks cover the observations. Survey the area every 500 m, fit competing positions continuously and check nearby points at 25 m spacing. The search samples only part of the square.
 4. Fit on part of each pitch trace. Set the tolerance from the short-term scatter of those training samples, then predict separate four-second blocks left out of the fit. The initial audio detector has seen the whole waveform, so these checks measure how well the physical fit predicts those blocks.
 5. Reject a result when competing flights or locations score similarly, the fit is incomplete or touches the search boundary, the pitch residuals stay too large, or alternate timing, source pitch or sound-speed assumptions undermine the match.

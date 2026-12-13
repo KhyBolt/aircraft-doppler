@@ -53,6 +53,25 @@ def recording(include_flights=True):
 
 
 class FieldAudioTests(unittest.TestCase):
+    def test_quiet_channel_padding_preserves_the_pitch_measurements(self):
+        from aircraft_doppler.measurement import ideal_received_frequency
+
+        audio, _, _ = recording()
+        first = audio[:110 * RATE]
+        padded = np.pad(first, (0, 190 * RATE))
+        events, _ = detect_field_events(make_spectrogram(padded, RATE, **FIELD_STFT))
+        self.assertEqual(len(events), 1)
+        trace = np.asarray(events[0].trace_points)
+        self.assertLess(trace[-1, 0], 110)
+        slant = np.hypot(600., 1050.)
+        heard = 45 + 275./76 + 2.25 + slant/343
+        expected = ideal_received_frequency(trace[:, 0], 76., slant, 124., heard, 343.)
+        self.assertGreater(len(trace), 150)
+        self.assertLess(np.sqrt(np.mean((trace[:, 1] - expected)**2)), .05)
+        silence = np.zeros_like(first)
+        events, _ = detect_field_events(make_spectrogram(silence, RATE, **FIELD_STFT))
+        self.assertEqual(events, [])
+
     def test_missing_fundamental_and_changing_harmonics(self):
         audio, _, _ = recording()
         events, audit = detect_field_events(make_spectrogram(audio, RATE, **FIELD_STFT))

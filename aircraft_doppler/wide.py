@@ -245,7 +245,7 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
               "inputs_sha256":{k:_sha256(v) for k,v in paths.items()}}
     field = field_detection or second_audio_path is not None
     if field:
-        report.update(profile="field-wide-v8", settings={
+        report.update(profile="field-wide-v9", settings={
             **{k: v for k, v in settings.items() if not k.startswith("clock_local_")},
             "clock_global_step_s": LOCAL_STEP_S,
             "clock_global_offsets": round(2 * clock_half_s / LOCAL_STEP_S) + 1,
@@ -253,6 +253,7 @@ def infer(audio_path, tracks_path, points_path, output, *, deadline=None, harden
                                    "continuous_starts_per_assignment": STARTS_PER_ASSIGNMENT,
                                    "survey_margin_hz2": STAGES[0][3], "refine_margin_hz2": STAGES[-1][3]}],
             "split_clock_starts": SPLIT_CLOCK_STARTS,
+            "max_field_events": MAX_FIELD_EVENTS,
             "split_loss_ratio": ALTERNATIVE_LOSS_RATIO,
             "stft": FIELD_STFT,
             "single_tone_band_hz": SINGLE_BAND_HZ,

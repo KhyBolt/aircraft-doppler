@@ -25,6 +25,7 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - aircraft_doppler/io.py
 - aircraft_doppler/matching.py
 - aircraft_doppler/measurement.py
+- aircraft_doppler/motion.py
 - aircraft_doppler/physics.py
 - aircraft_doppler/result_map.html
 - aircraft_doppler/result_map.py
@@ -57,6 +58,7 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - evidence/comparison-v6.csv
 - evidence/comparison-v7.csv
 - evidence/comparison-v8.csv
+- evidence/comparison-v9.csv
 - evidence/demo.png
 - evidence/detected_events.json
 - evidence/eclipse-505/registered-grid-500m.csv
@@ -105,6 +107,7 @@ This list defines the publishable file set. It contains only reviewed source, ge
 - tests/test_field_trials.py
 - tests/test_intake.py
 - tests/test_livermore_replay.py
+- tests/test_motion.py
 - tests/test_physics.py
 - tests/test_result_map.py
 - tests/test_review.py

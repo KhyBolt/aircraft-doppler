@@ -1,18 +1,20 @@
 # How often does a real recording give a location?
 
-We chose 20 new half-hour recordings with two or more aircraft passing nearby. **Four gave a location with weather, three without it.** The other recordings gave no answer. A result can still be wrong if a similar plane takes the place of a missing flight.
+We chose 20 half-hour recordings with two or more aircraft passing nearby. **The current solver (v9) returned four locations in each setting.** With weather, the errors ranged from 39 to 208 m. It withheld every location near an airport. A result can still be wrong if a similar plane takes the place of a missing flight.
 
-## New outdoor stations
+## Twenty outdoor stations
 
 | Search | Two or more pitch traces | Estimated locations | Error at each returned location | Timeouts |
 | --- | ---: | ---: | --- | ---: |
 | [Original](https://github.com/KhyBolt/aircraft-doppler/tree/b3be97b) | 7/20 | 0/20 | — | 3 |
-| Updated, default | 10/20 | 3/20 | 113, 154, 210 m | 0 |
-| Updated, with weather | 10/20 | 4/20 | 39, 63, 116, 219 m | 0 |
+| v3, default | 10/20 | 3/20 | 113, 154, 210 m | 0 |
+| v3, with weather | 10/20 | 4/20 | 39, 63, 116, 219 m | 0 |
+| v9, default | 11/20 | 4/20 | 113, 130, 154, 201 m | 0 |
+| v9, with weather | 11/20 | 4/20 | 39, 63, 117, 208 m | 0 |
 
-All returned estimates came from the 14 stations farther than 10 km from a medium or large airport. The other six stations produced two traces twice and no positions. The distance to the nearest [OurAirports](https://ourairports.com/data/) airport reference point is a rough measure of traffic. The small sample cannot establish an airport success rate.
+All returned estimates came from the 14 stations farther than 10 km from a medium or large airport. Of the six closer stations, two produced multiple pitch traces in v3 and three in v9. None gave a location. The distance to the nearest [OurAirports](https://ourairports.com/data/) airport reference point is a rough measure of traffic. The small sample cannot establish an airport success rate.
 
-We swapped recordings between stations, then ran a separate test shifting each search two hours later. Both weather settings gave zero locations in 40 mismatches each. No search timed out. We scored only the returned recorder positions. The individual aircraft identities and true clock offsets were unknown.
+With v3 we swapped recordings between stations, then ran a separate test shifting each search two hours later. Both weather settings gave zero locations in 40 mismatches each. No search timed out. We scored only the returned recorder positions. The individual aircraft identities and true clock offsets were unknown.
 
 <details>
 <summary>How we selected and scored the recordings</summary>
@@ -21,11 +23,11 @@ We used public [Eclipse Soundscapes recordings](https://zenodo.org/communities/e
 
 For each site we took the first eligible recording by ID and its first 1,800 seconds. Eligibility required two distinct airborne aircraft at least 100 seconds apart. Closest approaches had to fall between 55 and 1,700 seconds, within 3.5 km in three dimensions. Both tracks needed geometric heights over 350 m above the site, ground speed of at least 40 m/s, at least six reports and no gap over 20 seconds.
 
-We shuffled 38 stations using pandas seed 990811. The first 18 were available for development and the final 20 were held out. Among the 18 development stations the original found two traces in six, timed out once and gave no locations. The update found two traces in nine and returned one position, 75 m away with weather. No default estimate or timeout occurred in this group.
+We shuffled 38 stations using pandas seed 990811. The first 18 were available for development and the final 20 were held out. Among the 18 development stations the original found two traces in six, timed out once and gave no locations. V3 found two traces in nine and returned one position, 75 m away with weather. No default estimate or timeout occurred in this group.
 
-Each run used a 10 km square with the center shifted independently by up to 4 km per axis (NumPy seed 91017), the estimated ellipsoid height at that center rounded to 10 m, and ±80 seconds around the device timestamp. We scored horizontal distance to the published position after inference. We used a 120-second search budget, one worker for the original and four for the update. Regional reports were saved locally and the older format omitted motion columns. Timeouts depend on the machine.
+Each run used a 10 km square with the center shifted independently by up to 4 km per axis (NumPy seed 91017), the estimated ellipsoid height at that center rounded to 10 m, and ±80 seconds around the device timestamp. We scored horizontal distance to the published position after inference. We used a 120-second search budget, one worker for the original and four for v3. Regional reports were saved locally and the older format omitted motion columns. Timeouts depend on the machine.
 
-The [first field update](https://github.com/KhyBolt/aircraft-doppler/tree/5058c89) and [v3](https://github.com/KhyBolt/aircraft-doppler/tree/38f0619) returned the same held-out locations. The extra v4 checks can only withhold a previously accepted point. We reran the successful inputs and verified the same positions and flight choices. These repeated runs are regression checks on the same recordings.
+The [first field update](https://github.com/KhyBolt/aircraft-doppler/tree/5058c89) and [v3](https://github.com/KhyBolt/aircraft-doppler/tree/38f0619) returned the same held-out locations. The extra v4 checks can only withhold a previously accepted point. We reran the successful inputs and verified the same positions and flight choices. These recordings also informed v9. Its figures above are repeat measurements on the original 20 sites. On the other 18 development sites, v9 found two or more traces at ten sites and gave one location in still air (212 m error) and two with weather (75 and 217 m). None of the four sites near airports gave a location.
 
 </details>
 
@@ -36,6 +38,27 @@ The [first field update](https://github.com/KhyBolt/aircraft-doppler/tree/5058c8
 Flight labels tell us that aircraft passed nearby. They do not tell us which sounds the recorder picked up. After scoring, we checked for a plausible path near each labelled pass using the published recorder position. We found one in 20 of 24 cases. Only six sites had paths spanning 20 seconds either side of **both** passes. This check used approximate timing, range and speed, so a different nearby aircraft could count as a match.
 
 We selected the first qualifying pair from the first hour, with different aircraft 250–1,560 seconds apart and two minutes of surrounding audio. We tested a half hour ending two minutes after the second pass, then two unedited four-minute excerpts. The search used the same width and time limits as above with new center shifts (seed 304882). Swapping whole recordings between sites or moving the second excerpt by 31 seconds gave zero locations in 24 mismatches per weather setting.
+
+## Do two thirty-second clips work?
+
+**No location in 23 tries.** Flight history covered all 23 searches. In four of the 18 main pairs we detected a pitch trace in just one file. The same happened in one of the five additional pairs. None had a trace in both clips. This happened before flight matching, so weather couldn't change the result.
+
+We used 46 original 30-second WAV files from [Magaranth Rajkumar's Vireo Initiative archive](https://doi.org/10.5281/zenodo.21246876) at 18 recording stations in three Chicago-area preserves. Nearby stations sometimes heard the same flight. We chose the recordings from [AircraftWitness labels](https://github.com/nyu-kr/aircraftwitness/releases/tag/v2-20261105T1126) before inspecting their sound. Only one station was within 10 km of a medium or large airport.
+
+<details>
+<summary>Selection, data availability and checks</summary>
+
+We selected two different fixed-wing aircraft per station, 90 seconds to 24 hours apart, using original timestamped filenames. Each had to pass within 5 km in three dimensions at a ground speed of 30–185 m/s, over 200 m above the site. We required geometric height, three or more airborne reports, no gap over 20 s and an absolute sine of the course difference of at least 0.34. Closest approach had to occur during the recording, with sound reaching the recorder at least eight seconds from either end assuming 343 m/s.
+
+We minimized the larger of the two slant distances rounded to metres, then the smaller one, then the time between clips. Repeating the selection for propeller aircraft alone gave five different pairs.
+
+For each station we shifted the center by up to 4 km along each axis with NumPy seed 3619471. We used a 10 km square, automatic height and ±80 seconds around the recorded start. The two files shared one clock. We checked ZIP member sizes and CRCs, then checked the audio hashes. Flight data came from 46 padded time windows with 291,858 rows and 4,273 usable segments in total. Reopening the saved CSVs reproduced the downloaded positions and timestamps exactly. Segments can recur across searches.
+
+We ran each pair as recorded, with a 31-second error between starts and with recordings from a different preserve. We tried each setting with and without weather. Neither [v8](https://github.com/KhyBolt/aircraft-doppler/tree/aa18800) nor v9 returned a location or timed out. Zero answers here tell us about detection coverage. They give no estimate of position error.
+
+We also screened 229 distinct pairs of 30-second files from those stations, using propeller aircraft within 6.5 km and an expected sound arrival at least four seconds from either end. There were 179 unique files, 27 already used above. V9 found a pitch trace in five. Just one had enough separate sections to fit and check a flight. No pair made it through this audio check. We did no position scoring on that screen.
+
+</details>
 
 ## How much audio should I keep?
 
@@ -52,7 +75,7 @@ We chose one pair per site from the same April labels, using two distinct propel
 
 ## Can two useful passes be in the same short clip?
 
-**Yes.** We chose nine more outdoor sites before listening. In one half hour, the search with weather found a location 69 m from the published point. Both useful pitch traces came from the last four minutes. When we tried that one excerpt by itself afterward, it gave a location 65 m away. This follow-up used the same recording and counts as one site.
+**Yes.** We chose nine more outdoor sites before listening and tested version 0.6.1. In one half hour, the search with weather found a location 69 m from the published point. Both useful pitch traces came from the last four minutes. When we tried that one excerpt by itself afterward, it gave a location 65 m away. This follow-up used the same recording and counts as one site.
 
 The two-file command looks for one pass per file. Pairing the last four minutes with an earlier clip missed the location. Keep the original continuous audio if you have it.
 
@@ -64,6 +87,8 @@ The two-file command looks for one pass per file. Pairing the last four minutes 
 | Two excerpts with a 31-second gap error | 5/9 | 0/9 | 0/9 |
 
 None of these 72 searches timed out. We used the same regional flight and weather files for the long and short inputs. The aircraft that produced the sound may differ from the ones used to select a recording.
+
+On a v9 replay, the continuous recordings returned one location in still air (about 19 m error) and two with weather (27 and 67 m). Two short clips per site still gave no locations. The trace counts stayed the same. V9 returned no points on the 36 mismatches, with no timeouts in the 72 searches. These sites informed development of v9.
 
 <details>
 <summary>How we chose these nine sites</summary>
@@ -105,10 +130,18 @@ Two clear traces still need two matching flight paths. With v7, the detector fou
 | --- | ---: | ---: | ---: | ---: |
 | [v6](https://github.com/KhyBolt/aircraft-doppler/tree/7a4e9ff), default | 8 | 5 | 105 m | 306 m |
 | v7, default | 13 | 8 | 110 m | 306 m |
+| v9, default | 14 | 8 | 130 m | 393 m |
 | v6, with weather | 14 | 11 | 85 m | 365 m |
 | v7, with weather | 19 | 14 | 101 m | 365 m |
+| v9, with weather | 19 | 14 | 100 m | 197 m |
 
-V7 withheld every location when one flight was missing (72 tests per setting) or the second start was moved by 31 seconds (53 per setting). It still returned six locations with a five-second error in still air and five with weather. The largest misses were 503 m and 316 m respectively.
+V9 detected both traces in 46 pairs. All 33 estimates across the two settings matched the study flights. The extra answer in still air missed by 393 m, increasing the median and worst errors. With weather the worst error fell to 197 m. These recordings informed development, so the results describe this specific set.
+
+The 53 pairs reuse 37 recordings. In 16 pairs, one or both study paths lacked a matching regional flight report. Six recordings account for all 16. For those six, even before the archive checked height and split incomplete tracks, no eligible report came within 500 m horizontally of the reference path at the reported time. We checked from 15 seconds before the audio to five seconds after, limited to times covered by the study path. Another pair used one aircraft twice. V9 gave no locations on these 17 pairs.
+
+For each of the other 36 pairs we found two distinct aircraft with reports within 100 m of the corresponding study tracks. Of those pairs, 33 gave two pitch traces and 19 returned a point with weather. The study tracks were used for scoring only.
+
+V7 and v9 withheld every location when we removed one flight (72 tests per setting) or moved the second start by 31 seconds (53 per setting). Smaller timing errors still slipped through. With a five-second error, v7 returned six locations in still air and five with weather. V9 returned five and four respectively, with errors up to 503 m and 317 m.
 
 ### What survives compression?
 

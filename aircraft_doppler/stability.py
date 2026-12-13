@@ -13,7 +13,7 @@ from .matching import (LOCAL_STEP_S, MAX_SPAN_M, NEAR_BEST_MSE_HZ2, PAIR_MSE_GAP
                        SOUND_MPS, STAGES, TRACE_RMSE_LIMIT_HZ, _clock_losses, _deadline_check)
 from .physics import received_samples
 
-STARTS_PER_ASSIGNMENT = 3
+STARTS_PER_ASSIGNMENT = 7
 SPLIT_CLOCK_STARTS = 6
 
 
@@ -124,31 +124,42 @@ class _Pair:
         c = float(SOUND_MPS+solved.x[-1]) if sound_speed else SOUND_MPS
         return _Fit(solved.x[:2], clocks, sources, [float(e @ e) for e in errors], float(solved.cost), c)
 
-    def split_seeds(self, positions):
-        """Find separate geographic minima with independent clocks on the two flights."""
+    def _clock_survey(self, key, positions):
+        """Find each flight's best covered time at each survey point."""
         pr = self.profile
+        i, j = key
+        _, _, _, t, p, v = pr.flights[j]
         half = pr.clock_half*2
         clocks = np.arange(-half, half+LOCAL_STEP_S/2, LOCAL_STEP_S)+pr.clock_center
-        starts = []
-        for x, y, _ in positions:
-            score, times = 0., []
-            for i, _, curve in self._curves((x, y)):
-                if curve is None:
-                    break
-                # The wider interval is only a test for discontinuous time.
-                # Stay within the actual samples of the two selected tracks.
-                lo, hi = curve[0][[0, -1]]-pr.coverage[i]
-                valid = clocks[clocks.searchsorted(lo):clocks.searchsorted(hi, side="right")]
-                if not len(valid):
-                    break
-                losses = _clock_losses(curve, pr.traces[i], pr.bands[i], valid, pr.kernels[i])
-                k = losses.argmin()
-                score += losses[k]
-                times.append(valid[k])
-            else:
-                starts.append((score, np.array([x, y, *times])))
-        starts.sort(key=lambda item: item[0])
-        return _separated((s for _, s in starts), SPLIT_CLOCK_STARTS)
+        trials = np.full((len(positions), 2), np.inf)
+        for row, (x, y, _) in enumerate(positions):
+            _deadline_check(pr.deadline)
+            curve = received_samples(t, p-(x, y, 0.), v, SOUND_MPS, pr.flows[j])
+            if curve is None:
+                continue
+            lo, hi = curve[0][[0, -1]]-pr.coverage[i]
+            valid = clocks[clocks.searchsorted(lo):clocks.searchsorted(hi, side="right")]
+            if not len(valid):
+                continue
+            losses = _clock_losses(curve, pr.traces[i], pr.bands[i], valid, pr.kernels[i])
+            k = losses.argmin()
+            trials[row] = losses[k], valid[k]
+        return trials
+
+    def split_seeds(self, positions, cache=None, limit=SPLIT_CLOCK_STARTS):
+        """Search for competing locations without assuming a shared clock."""
+        # Flight pairs reuse many of the same trajectories. Score each
+        # event and flight just once, then combine their scores by position.
+        if cache is None:
+            cache = {}
+        for key in self.keys:
+            if key not in cache:
+                cache[key] = self._clock_survey(key, positions)
+        first, second = (cache[key] for key in self.keys)
+        scores = first[:, 0] + second[:, 0]
+        starts = (np.array([*positions[i][:2], first[i, 1], second[i, 1]])
+                  for i in np.argsort(scores, kind="stable") if np.isfinite(scores[i]))
+        return _separated(starts, limit)
 
     def held_loss(self, fit, held):
         errors = []
@@ -192,6 +203,20 @@ class _Mode:
     loss: float
 
 
+def _survey_seeds(starts):
+    """Keep the strongest samples and the best separated survey basins."""
+    chosen = list(_separated(starts, 3))
+    yield from chosen
+    # A course can give several distinct solutions, one on each side
+    # of each flight. Adjacent grid points may all converge to one.
+    for seed in starts:
+        if all(np.hypot(seed[0]-s[0], seed[1]-s[1]) > 2*MAX_SPAN_M for s in chosen):
+            yield seed
+            chosen.append(seed)
+            if len(chosen) >= STARTS_PER_ASSIGNMENT:
+                break
+
+
 def survey_modes(profile, survey, edge):
     """Fit every plausible assignment continuously before comparing lattice scores.
 
@@ -210,7 +235,7 @@ def survey_modes(profile, survey, edge):
         indices = tuple(map(int, key[1].split(","))) if len(key) == 2 else profile.event_groups[0]
         pair = _Pair(profile, indices, identity)
         starts = rows[["x_m", "y_m", "clock_offset_s", "loss_hz2"]].to_numpy()
-        for start in _separated(starts, STARTS_PER_ASSIGNMENT):
+        for start in _survey_seeds(starts):
             fit = pair.solve(start[:3], edge)
             xy, loss = start[:2], start[3]
             if fit is not None:
@@ -240,11 +265,11 @@ def fit_pair(profile, indices, winner, edge):
     return refined
 
 
-def _competing_clocks(pair, identity, same_audio, edge):
-    """Try one free-clock fit per retained rival, starting from its best common-clock fit.
+def _competing_clocks(pair, identity, same_audio, edge, positions, cache):
+    """Start each competing pair with both shared and independent times.
 
-    Even a poor shared-clock score is eligible. A cut can make the real
-    flight look far worse on that score than an unrelated nearby track.
+    An edit can make the right flight look poor with a shared time. Starting
+    only there can trap both clocks near an unrelated local minimum.
     """
     indices = tuple(i for i, _ in pair.keys)
     candidates = same_audio.drop_duplicates("flight_pair")
@@ -254,14 +279,54 @@ def _competing_clocks(pair, identity, same_audio, edge):
         if row.flight_pair == identity:
             continue
         rival = _Pair(pair.profile, indices, row.flight_pair)
-        seed = np.array([row.x_m, row.y_m, row.clock_offset_s, row.clock_offset_s])
-        fit = rival.solve(seed, edge, "separate_clocks")
-        if fit is None:
-            continue
-        converged += 1
-        if best is None or fit.cost < best[1].cost:
-            best = rival, fit
+        shared = np.array([row.x_m, row.y_m, row.clock_offset_s, row.clock_offset_s])
+        starts = [shared, *rival.split_seeds(positions, cache, limit=1)]
+        for seed in starts:
+            fit = rival.solve(seed, edge, "separate_clocks")
+            if fit is None:
+                continue
+            converged += 1
+            if best is None or fit.cost < best[1].cost:
+                best = rival, fit
     return best, converged
+
+
+def _independent_windows(trace):
+    """Count measured frames at least one field Hann window apart."""
+    count, next_time = 0, -np.inf
+    for time in trace[:, 0]:
+        if time >= next_time:
+            count += 1
+            next_time = time + 1.
+    return count
+
+
+def _split_span(pair, converged, fixed, held, original_held, margin):
+    """Check whether allowing different clocks makes distant locations plausible."""
+    # Mirrored paths can give the same pitch if the two recordings are
+    # allowed different clocks. Count that ambiguity only with evidence of
+    # a timing error. Tiny numerical gains can reflect the symmetry of
+    # straight tracks. Require one pitch-floor error of improvement over
+    # the independent training frames or the reserved blocks.
+    counts = (_independent_windows(pair.profile.traces[i]) for i, _ in pair.keys)
+    train_margin = PITCH_FLOOR_HZ**2 / (2 * min(counts))
+    compatible = [fixed.xy]
+    timing_supported = False
+    for fit in converged:
+        train_gap = fit.cost - fixed.cost
+        if train_gap > PAIR_MSE_GAP_HZ2:
+            continue
+        held_gap = pair.held_loss(fit, held) - original_held
+        separated = abs(fit.clocks[0] - fit.clocks[1]) > 1.
+        better = held_gap < -margin or (separated and train_gap < -train_margin)
+        if better and train_gap < 0 and held_gap < 0:
+            timing_supported = True
+        # Charge one pitch-floor error across the two mean losses, with
+        # the ordinary tie limit on each. Never report a split-clock fit.
+        if held_gap <= PAIR_MSE_GAP_HZ2 and train_gap + held_gap <= PITCH_FLOOR_HZ**2:
+            compatible.append(fit.xy)
+    span = max(float(np.linalg.norm(x-y)) for x in compatible for y in compatible)
+    return span, timing_supported
 
 
 def _check_clocks(pair, identity, same_audio, held, positions, edge, fixed, original_held, audit, reasons):
@@ -275,7 +340,8 @@ def _check_clocks(pair, identity, same_audio, held, positions, edge, fixed, orig
         return ((fit.cost < fixed.cost and loss + margin < original_held)
                 or (fit.cost < ratio*fixed.cost and loss*ratio <= original_held))
 
-    fits = [pair.solve(seed, edge, "separate_clocks") for seed in pair.split_seeds(positions)]
+    cache = {}
+    fits = [pair.solve(seed, edge, "separate_clocks") for seed in pair.split_seeds(positions, cache)]
     converged = [fit for fit in fits if fit is not None]
     if not converged or fits[0] is None:
         reasons.append("The separate clock check did not converge")
@@ -294,15 +360,16 @@ def _check_clocks(pair, identity, same_audio, held, positions, edge, fixed, orig
         "training_mse_hz2": split.cost, "heldout_mse_hz2": separate_held,
         "shared_clock_heldout_mse_hz2": original_held, "heldout_margin_hz2": margin,
     }
-    # Equal flexibility matters. A distant fit adds no evidence of a
-    # different place if a nearby split does better on both sample sets.
+    span, timing_supported = _split_span(pair, converged, fixed, held, original_held, margin)
+    audit["separate_clocks"].update(compatible_span_m=span, timing_supported=timing_supported)
     locally_explained = split is not best and pair.held_loss(best, held) <= separate_held
     audit["separate_clocks"]["local_split_preferred"] = bool(locally_explained)
-    if distant and not locally_explained and conflict(split, separate_held):
+    if ((timing_supported and span > MAX_SPAN_M)
+            or (distant and not locally_explained and conflict(split, separate_held))):
         reasons.append("Separate clocks also explain the audio at a distant position. Check for cuts or timing errors")
         return
 
-    other, count = _competing_clocks(pair, identity, same_audio, edge)
+    other, count = _competing_clocks(pair, identity, same_audio, edge, positions, cache)
     if other is not None:
         rival, fit = other
         loss = rival.held_loss(fit, held)
@@ -310,7 +377,8 @@ def _check_clocks(pair, identity, same_audio, held, positions, edge, fixed, orig
             "converged": count, "training_mse_hz2": fit.cost, "heldout_mse_hz2": loss,
             "difference_s": float(abs(fit.clocks[0]-fit.clocks[1])),
         }
-        if conflict(fit, loss):
+        close = (fit.cost <= fixed.cost + PAIR_MSE_GAP_HZ2 and loss <= original_held + PAIR_MSE_GAP_HZ2)
+        if close or conflict(fit, loss):
             reasons.append("Other flights fit with a different time between passes. Check for cuts or timing errors")
 
 
