@@ -168,11 +168,23 @@ The 53 pairs reuse 37 recordings. In 16 pairs, one or both study paths lacked a 
 
 For each of the other 36 pairs we found two distinct aircraft with reports within 100 m of the corresponding study tracks. Of those pairs, 33 gave two pitch traces and 19 returned a point with weather. The study tracks were used for scoring only.
 
-V7 and v9 withheld every location when we removed one flight (72 tests per setting) or moved the second start by 31 seconds (53 per setting). Smaller timing errors still slipped through. With a five-second error, v7 returned six locations in still air and five with weather. V9 returned five and four respectively, with errors up to 503 m and 317 m.
+V7, v9 and v10 withheld every location when we removed one flight (72 tests per setting) or moved the second start by 31 seconds (53 per setting). Smaller timing errors still slipped through. With a five-second error, v7 returned six locations in still air and five with weather. V9 returned five and four respectively, with errors up to 503 m and 317 m.
 
 ### What survives compression?
 
-We converted the same WAVs using FFmpeg. Each column counts locations in 53 pairs. The last row adds unrelated outdoor audio at the same root mean square level as each original clip. None of the conversions introduced a measurable start lag at 0.5 ms resolution.
+We replayed the **May 16 portfolio example** through the installed 0.8.0 package with the same saved tracks and timestamps. We encoded both full WAVs with FFmpeg 9.0.2. The MP4 files carried a blank video stream so the test exercised video decoding. The solver saw two pitch traces with each format and measured the same clip durations.
+
+| Two files from the same phone | Result | Distance to published position |
+| --- | --- | ---: |
+| Original mono WAV | Both study flights matched | 8.3 m |
+| MP4 with stereo AAC at 128 kbit/s | Both study flights matched | 52.9 m |
+| Mono MP3 at 96 kbit/s | Withheld the position | — |
+
+Only half the reserved sections of the first MP3 agreed with the prediction. This comparison uses a single pair. The website plays shorter, louder excerpts for listening. Use the full files from `example --showcase` to run the search.
+
+#### Earlier tests across 53 pairs
+
+We converted all 37 WAVs using FFmpeg. Each column counts locations in 53 pairs. The last row adds unrelated outdoor audio at the same root mean square level as each original clip. None of the conversions introduced a measurable start lag at 0.5 ms resolution.
 
 | Audio | v5 | v7 | v5 with weather | v7 with weather |
 | --- | ---: | ---: | ---: | ---: |

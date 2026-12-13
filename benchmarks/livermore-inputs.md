@@ -5,7 +5,7 @@ adsb.lol-only Livermore search. Its top candidate was 320.619 m (about 321 m)
 from the study-reported phone position, and the matching ordered pair ranked
 first of 17,101. The verifier abstained with zero acoustic survivors.
 
-The [Livermore case study](https://khybolt.github.io/doppler/#livermore)
+The [May 17 Livermore case study](https://khybolt.github.io/doppler/may-17.html#livermore)
 shows the newer automatic replay (1 of 12,215 covered ordered pairs, about
 405 m from the study's phone position, no verified fix). To rerun that
 search, use the [automatic replay instructions](livermore-replay.md).

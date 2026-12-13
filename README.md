@@ -72,6 +72,8 @@ Open **`runs/phone/result/result-map.html`**. This downloads and verifies two [W
 
 Our estimate was **8.3 m** from the published position. We chose this pair because it was the closest of the 53 default runs. The reference position has no independent survey bound. The public data can change.
 
+**Keep the originals if you can.** With the same flight history and timestamps, [MP4 copies of this pair](benchmarks/field-audit.md#what-survives-compression) gave a 53 m error. The app found both flyovers in the MP3 copies but withheld the location.
+
 <details>
 <summary>Repeat the example offline</summary>
 
